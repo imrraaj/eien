@@ -1,6 +1,7 @@
 import {
     DeliveryFailed,
     type Address,
+    type Attachment,
     type Author,
     type InboundEvent,
     type InboundSink,
@@ -12,10 +13,12 @@ import { Result } from "better-result";
 import { errorText, formatBytes, type Logger } from "@eien/shared";
 import { Bot, InputFile, type Api, type Context } from "grammy";
 import { createReadStream } from "node:fs";
-import { downloadAttachment } from "./attachments.ts";
-import { authorFrom } from "./author.ts";
+import { downloadAttachment, messageText } from "./attachments.ts";
+import { authorFrom, senderOf } from "./author.ts";
 import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markdown.ts";
 import { groupGate, type GroupGateInput } from "./mentions.ts";
+import { messageLinks, readLinkedMessage } from "./links.ts";
+import { composeInbound, fitContext, quoteBlock, type InboundContext } from "./quote.ts";
 import { splitMessage, hasContent } from "./text.ts";
 
 /** Bot API uploads stop at 50 MB. */
@@ -23,6 +26,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 /** Only a genuinely long run gets a message; short ones just show typing. */
 const SLOW_RUN_MS = 60_000;
 const TYPING_REFRESH_MS = 4_500;
+/** Reading more than a few linked messages per input is slow and rarely useful. */
+const MAX_LINKS = 3;
 
 const SLOW_TEXT = "Still on it. I'll post the result here when it's done.";
 const QUEUED_TEXT = "Got it, I'll fold that in at my next step.";
@@ -36,6 +41,7 @@ const PROMPT_HINT = [
     "In a group, answer only the message addressed to you and keep it short.",
     "In a group, if a message is not asking you to answer or do some work — punctuation or an acknowledgement, or people discussing or quoting your answer — reply with exactly NO_REPLY and nothing else. Do not use tools for it.",
     "Each group message starts with [sender: display name (@username), user id: ...]. The display name can be changed by the user; the numeric id is the identity. Answer the person who asked.",
+    "A [replying to ...] or [linked message from ...] block is the message the user is pointing at; their instruction follows the [end of quoted message] line. Work on the quoted message, not on your own previous answer.",
     `send_file can deliver files up to ${formatBytes(MAX_UPLOAD_BYTES)}.`,
 ].join(" ");
 
@@ -202,15 +208,73 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         working.delete(chat);
     }
 
+    /** The replied-to or linked messages ahead of the instruction, plus their files. */
+    async function withContext(ctx: Context, text: string): Promise<InboundContext> {
+        const chat = String(ctx.chat!.id);
+        const blocks: string[] = [];
+        const attachments: Attachment[] = [];
+
+        // A reply to the bot's own message is already in its context; only quote other people.
+        const replied = ctx.message?.reply_to_message;
+        if (replied && replied.from?.id !== ctx.me.id) {
+            const downloaded = await downloadAttachment(bot.api, replied, token);
+            if (downloaded.isOk() && downloaded.value) attachments.push(downloaded.value);
+            const note = downloaded.isErr() ? `\n[attachment could not be read: ${downloaded.error.message}]` : "";
+            blocks.push(
+                quoteBlock({
+                    kind: "reply",
+                    author: senderOf(replied),
+                    text: `${messageText(replied)}${note}`,
+                    attachmentCount: downloaded.isOk() && downloaded.value ? 1 : 0,
+                }),
+            );
+        }
+
+        let instruction = text;
+        for (const link of messageLinks(text).slice(0, MAX_LINKS)) {
+            instruction = instruction.replace(link.raw, " ");
+            const read = await readLinkedMessage(bot.api, link, chat, token, ctx.message?.message_thread_id);
+            if (read.isErr()) {
+                blocks.push(`[linked message ${link.raw} could not be read: ${read.error.message}]`);
+                continue;
+            }
+            const linked = read.value;
+            attachments.push(...linked.attachments);
+            blocks.push(
+                quoteBlock({
+                    kind: "link",
+                    author: linked.author,
+                    source: linked.source,
+                    link: link.raw,
+                    text: linked.text,
+                    attachmentCount: linked.attachments.length,
+                }),
+            );
+        }
+
+        instruction = instruction.replace(/[ \t]{2,}/g, " ").trim();
+        return { text: fitContext(blocks, instruction), attachments };
+    }
+
     async function emit(ctx: Context, event: InboundEvent): Promise<void> {
         const chat = event.from.chat;
         if (ctx.message) replyTargets.set(chat, ctx.message.message_id);
+        // Show the placeholder before reading quoted or linked messages: that can take a moment.
+        if (event.kind === "message") await postThinking(chat, ctx.message?.message_id);
         // A reply to a bot message is the user's signal to fold this into the run in flight.
+        let quoted: InboundContext | undefined;
+        if (event.kind === "message") {
+            try {
+                quoted = await withContext(ctx, event.text);
+            } catch (error) {
+                // A broken read must not drop the instruction.
+                log.warn("could not read the quoted message", { chat, error });
+            }
+        }
         const outbound: InboundEvent =
             event.kind === "message"
-                ? { ...event, replyToBot: ctx.message?.reply_to_message?.from?.id === ctx.me.id }
+                ? composeInbound(event, quoted, ctx.message?.reply_to_message?.from?.id === ctx.me.id)
                 : event;
-        if (outbound.kind === "message") await postThinking(chat, ctx.message?.message_id);
         try {
             await sink?.(outbound);
         } catch (error) {
@@ -275,7 +339,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             const text = addressedText(ctx, ctx.message.caption ?? "", ctx.message.caption_entities);
             if (text === undefined) return;
 
-            const downloaded = await downloadAttachment(ctx, token);
+            const downloaded = await downloadAttachment(bot.api, ctx.message, token);
             if (downloaded.isErr()) {
                 await ctx
                     .reply(`Could not receive that file: ${downloaded.error.message.slice(0, 500)}`)
@@ -396,7 +460,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                         log.info("telegram online", { username: info.username });
                         if (!info.can_read_all_group_messages) {
                             log.warn(
-                                "group privacy is on: the bot only sees commands, mentions, and replies in groups",
+                                "group privacy is on: the bot only sees commands, mentions, and replies to its own messages",
                             );
                         }
                         resolve();

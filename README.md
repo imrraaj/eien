@@ -147,8 +147,18 @@ matched as whole words, case-insensitively, and only the addressing occurrence
 is stripped. Each group message sent to the model is prefixed with the sender's
 display name, `@username`, and numeric user id; the id is authoritative because
 display names are user-controlled. Telegram's privacy mode already delivers
-mentions and replies; disable it in BotFather (`/setprivacy`) if the bot should
+mentions and replies to its own messages; disable it in BotFather (`/setprivacy`) if the bot should
 see every group message.
+
+**Quoting another message.** Reply to any message and address the bot to work on
+that message, e.g. "eienbot summarize this". With privacy mode on, add
+`@yourbot` to the reply. You can also paste a `t.me` message link such as
+`eien https://t.me/y22_trades/3067 summarize this`; the bot forwards the linked
+message to read it (so it needs access to that chat), removes the copy, and
+uses the content and its attachments as the input. At most three links are read
+per message and long quotes are clipped. In a group, the forwarded copy is
+briefly visible to other members, so do not link private messages there.
+`t.me/c/...` links work only for chats the bot is in.
 
 **Not every reply is a request.** Punctuation-only or emoji-only messages (such
 as a `.` used to quote the bot) never reach the agent. In groups the agent is

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authorFrom } from "../../packages/telegram/src/author.ts";
+import { authorFrom, senderOf } from "../../packages/telegram/src/author.ts";
 
 describe("authorFrom", () => {
     test("keeps both names and the username", () => {
@@ -21,5 +21,26 @@ describe("authorFrom", () => {
             username: "anon",
         });
         expect(authorFrom({ id: 9, first_name: "" })).toEqual({ id: "9", name: "9" });
+    });
+});
+
+describe("senderOf", () => {
+    test("prefers the user over the chat", () => {
+        expect(senderOf({ from: { id: 1, first_name: "Ada" }, sender_chat: { id: 2, title: "Channel" } })).toEqual({
+            id: "1",
+            name: "Ada",
+        });
+    });
+
+    test("uses the chat for channel posts", () => {
+        expect(senderOf({ sender_chat: { id: 2, title: "Channel", username: "chan" } })).toEqual({
+            id: "2",
+            name: "Channel",
+            username: "chan",
+        });
+    });
+
+    test("is undefined without a sender", () => {
+        expect(senderOf({})).toBeUndefined();
     });
 });

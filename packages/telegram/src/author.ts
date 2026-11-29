@@ -8,6 +8,13 @@ export interface TelegramUser {
     username?: string;
 }
 
+/** The fields of a chat that sends messages on its own behalf (channels, anonymous admins). */
+export interface TelegramChat {
+    id: number;
+    title?: string;
+    username?: string;
+}
+
 /** Stable author metadata for a group message; names are display-only, the id is identity. */
 export function authorFrom(user: TelegramUser): Author {
     const name = [user.first_name, user.last_name].filter(Boolean).join(" ").trim() || user.username || String(user.id);
@@ -16,4 +23,17 @@ export function authorFrom(user: TelegramUser): Author {
         name,
         ...(user.username ? { username: user.username } : {}),
     };
+}
+
+/** Author metadata for a message sent on behalf of a chat. */
+export function authorFromChat(chat: TelegramChat): Author {
+    const name = chat.title ?? chat.username ?? String(chat.id);
+    return { id: String(chat.id), name, ...(chat.username ? { username: chat.username } : {}) };
+}
+
+/** The sender of a message: a user, or the chat when it was sent on the chat's behalf. */
+export function senderOf(message: { from?: TelegramUser; sender_chat?: TelegramChat }): Author | undefined {
+    if (message.from) return authorFrom(message.from);
+    if (message.sender_chat) return authorFromChat(message.sender_chat);
+    return undefined;
 }

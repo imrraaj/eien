@@ -1,6 +1,7 @@
 import type { Attachment } from "@eien/io";
 import { Result, TaggedError } from "better-result";
-import type { Context } from "grammy";
+import type { Api } from "grammy";
+import type { Message } from "grammy/types";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,10 +28,7 @@ function safeName(raw: string, fallback: string): string {
     return cleaned || fallback;
 }
 
-function fileRef(ctx: Context): FileRef | undefined {
-    const message = ctx.message;
-    if (!message) return undefined;
-
+function fileRef(message: Message): FileRef | undefined {
     if (message.document) {
         const { file_id, file_size, file_name, file_unique_id, mime_type } = message.document;
         return {
@@ -83,13 +81,19 @@ function fileRef(ctx: Context): FileRef | undefined {
     return undefined;
 }
 
+/** The text or caption of a message, whichever it carries. */
+export function messageText(message: Message): string {
+    return message.text ?? message.caption ?? "";
+}
+
 /** Download the message's attachment to a host temp file. `undefined` when it has none. */
 export function downloadAttachment(
-    ctx: Context,
+    api: Api,
+    message: Message,
     token: string,
 ): Promise<Result<Attachment | undefined, DownloadFailed>> {
     return Result.gen(async function* () {
-        const ref = fileRef(ctx);
+        const ref = fileRef(message);
         if (!ref) return Result.ok(undefined);
         if (ref.size !== undefined && ref.size > MAX_DOWNLOAD_BYTES) {
             yield* new DownloadFailed({ message: "Telegram only lets bots download files up to 20 MB" });
@@ -98,7 +102,7 @@ export function downloadAttachment(
         const fail = (message: string) => (cause: unknown) =>
             new DownloadFailed({ message: `${message}: ${String(cause)}`, cause });
         const file = yield* Result.await(
-            Result.tryPromise({ try: () => ctx.api.getFile(ref.fileId), catch: fail("Telegram refused the file") }),
+            Result.tryPromise({ try: () => api.getFile(ref.fileId), catch: fail("Telegram refused the file") }),
         );
         if (!file.file_path) yield* new DownloadFailed({ message: "Telegram did not return a file path" });
 
