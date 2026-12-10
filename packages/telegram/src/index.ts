@@ -1,16 +1,18 @@
 import {
     DeliveryFailed,
+    errorText,
+    formatBytes,
     type Address,
     type Attachment,
     type Author,
     type InboundEvent,
     type InboundSink,
     type InputService,
+    type Logger,
     type OutboundMessage,
     type OutputService,
-} from "@eien/io";
+} from "@eien/core";
 import { Result } from "better-result";
-import { errorText, formatBytes, type Logger } from "@eien/shared";
 import { Bot, InputFile, type Api, type Context } from "grammy";
 import { createReadStream } from "node:fs";
 import { downloadAttachment, messageText } from "./attachments.ts";

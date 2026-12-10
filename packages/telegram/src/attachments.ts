@@ -1,4 +1,4 @@
-import type { Attachment } from "@eien/io";
+import type { Attachment } from "@eien/core";
 import { Result, TaggedError } from "better-result";
 import type { Api } from "grammy";
 import type { Message } from "grammy/types";

@@ -1,4 +1,4 @@
-import type { Attachment, Author, InboundEvent } from "@eien/io";
+import type { Attachment, Author, InboundEvent } from "@eien/core";
 
 /**
  * A message quoted ahead of the user's instruction: what they replied to, or

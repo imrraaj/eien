@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Result } from "better-result";
-import type { Address, FeedEvent, OutboundMessage } from "../../packages/io/src/index.ts";
+import type { Address, FeedEvent, OutboundMessage } from "../../packages/core/src/index.ts";
 import { createModelsRegistry, createLlm } from "../../packages/llm/src/index.ts";
 import type { Sandbox } from "../../packages/sandbox/src/index.ts";
-import { createLogger, loadEnv } from "../../packages/shared/src/index.ts";
+import { createLogger, loadEnv } from "../../packages/core/src/index.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

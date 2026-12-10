@@ -1,4 +1,4 @@
-import type { Author } from "@eien/io";
+import type { Author } from "@eien/core";
 
 /** The Telegram fields we need to identify a sender. */
 export interface TelegramUser {

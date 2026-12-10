@@ -1,4 +1,4 @@
-import { errorText, type Env } from "@eien/shared";
+import { errorText, type Env } from "@eien/core";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";

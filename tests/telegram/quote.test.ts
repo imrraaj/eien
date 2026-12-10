@@ -1,4 +1,4 @@
-import type { Attachment } from "@eien/io";
+import type { Attachment } from "@eien/core";
 import { describe, expect, test } from "bun:test";
 import {
     MAX_QUOTE_CONTEXT,

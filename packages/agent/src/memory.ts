@@ -1,13 +1,13 @@
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { errorText } from "@eien/shared";
+import { errorText } from "@eien/core";
 import { Result, TaggedError } from "better-result";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fromResult } from "./tool-result.ts";
 
-export const DEFAULT_MEMORY_LIMIT_BYTES = 64 * 1024;
+const DEFAULT_MEMORY_LIMIT_BYTES = 64 * 1024;
 
 /** The control-plane memory file could not be read. */
 export class MemoryReadFailed extends TaggedError("MemoryReadFailed")<{ path: string; message: string }> {}

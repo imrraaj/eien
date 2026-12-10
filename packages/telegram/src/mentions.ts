@@ -26,7 +26,7 @@ export interface GroupGateResult {
 const ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
 /** Free-text names that address the bot, e.g. "eien" or "eienbot". */
-export const DEFAULT_BOT_NAMES = ["eienbot", "eien"] as const;
+const DEFAULT_BOT_NAMES = ["eienbot", "eien"] as const;
 
 function escapeRegExp(value: string): string {
     return value.replace(ESCAPE, "\\$&");
@@ -44,12 +44,12 @@ function namePattern(names: readonly string[], flags: string): RegExp {
 }
 
 /** True when the text contains one of the bot's names as a standalone word. */
-export function messageNamesBot(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): boolean {
+function messageNamesBot(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): boolean {
     return namePattern(names, "i").test(text);
 }
 
 /** Remove the first `eien`/`eienbot` used to address the bot, keeping later occurrences of the word. */
-export function stripBotName(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): string {
+function stripBotName(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): string {
     const stripped = text.replace(namePattern(names, "i"), " ");
     return stripped === text ? text : stripped.replace(/\s+/g, " ").trim();
 }

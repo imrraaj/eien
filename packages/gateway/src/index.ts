@@ -7,20 +7,21 @@ import {
     operatingManual,
 } from "@eien/agent";
 import {
-    InputHub,
-    OutputRouter,
+    createLogger,
+    loadEnv,
     type Address,
     type ConversationFeed,
+    type Env,
     type InboundEvent,
     type InputService,
     type OutputService,
-} from "@eien/io";
+} from "@eien/core";
 import { createLlm, type ModelSelection } from "@eien/llm";
 import { createSandbox, type SandboxConfig } from "@eien/sandbox";
-import { createLogger, loadEnv, type Env } from "@eien/shared";
 import { createTelegramService } from "@eien/telegram";
 import { createWebService } from "@eien/web";
 import { join, resolve } from "node:path";
+import { createOutbox } from "./outbox.ts";
 
 const MAX_INPUT_CHARS = 8_000;
 const WEB_APP_DIR = new URL("../../../apps/web/dist", import.meta.url).pathname;
@@ -106,8 +107,7 @@ async function main(): Promise<void> {
             }),
         );
     }
-    const outputs = new OutputRouter();
-    for (const service of services) outputs.add(service);
+    const outputs = createOutbox(services);
 
     const runtime = await createAgentRuntime({
         storagePath,
@@ -222,20 +222,19 @@ async function main(): Promise<void> {
         if (admitted.isErr()) await reply(event.from, `Could not store the attachment: ${admitted.error.message}`);
     }
 
-    const inputs = new InputHub(handle);
     let stopping = false;
     const shutdown = async (signal: string) => {
         if (stopping) return;
         stopping = true;
         log.info("shutting down", { signal });
-        await inputs.stopAll();
+        await Promise.allSettled(services.map((service) => service.stop()));
         await runtime.close();
         await sandbox.close?.();
     };
     process.once("SIGINT", () => void shutdown("SIGINT"));
     process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-    for (const service of services) await inputs.add(service);
+    for (const service of services) await service.start(handle);
     log.info("gateway online", {
         services: services.map((service) => service.name),
         model: llm.selection.ref,

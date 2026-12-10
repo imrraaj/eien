@@ -28,7 +28,7 @@ const telegramUserIds = z
  * can start without them; each process validates the subset it needs at
  * startup (e.g. the gateway requires the Telegram token and an LLM key).
  */
-export const envSchema = z.object({
+const envSchema = z.object({
     LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
     STATE_DIR: textWithDefault("state"),
     /** Control-plane memory file; defaults to STATE_DIR/memory.md. */

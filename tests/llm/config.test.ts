@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadEnv } from "../../packages/shared/src/index.ts";
+import { loadEnv } from "../../packages/core/src/index.ts";
 import {
     createLlm,
     loadModelsFile,

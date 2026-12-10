@@ -1,4 +1,4 @@
-import type { FeedEvent } from "@eien/io";
+import type { FeedEvent } from "@eien/core";
 
 /** A file the agent sent to the web chat, kept for download. */
 export interface StoredFile {
@@ -21,4 +21,4 @@ export type ServerMessage =
     | { readonly type: "file"; readonly file: StoredFile }
     | { readonly type: "status"; readonly status: "working" | "queued" | "steered" | "idle" };
 
-export type { FeedEvent, FeedItem, FeedPage, FeedToolCall, LiveState, LiveTool } from "@eien/io";
+export type { FeedEvent, FeedItem, FeedPage, FeedToolCall, LiveState } from "@eien/core";

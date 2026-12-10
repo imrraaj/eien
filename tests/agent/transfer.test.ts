@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Result } from "better-result";
-import { DeliveryFailed, type OutboundMessage } from "../../packages/io/src/index.ts";
+import { DeliveryFailed, type OutboundMessage } from "../../packages/core/src/index.ts";
 import { exportFile, intake } from "../../packages/agent/src/transfer.ts";
 import type { ExecResult, Sandbox } from "../../packages/sandbox/src/types.ts";
 import { existsSync } from "node:fs";

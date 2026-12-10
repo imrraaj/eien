@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConversationFeed, FeedEvent, FeedPage, InboundEvent } from "../../packages/io/src/index.ts";
-import { createLogger } from "../../packages/shared/src/index.ts";
+import type { ConversationFeed, FeedEvent, FeedPage, InboundEvent } from "../../packages/core/src/index.ts";
+import { createLogger } from "../../packages/core/src/index.ts";
 import { createWebService, type ServerMessage, type WebService } from "../../packages/web/src/index.ts";
 import type { StoredFile } from "../../packages/web/src/files.ts";
 

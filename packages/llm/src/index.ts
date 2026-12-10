@@ -1,4 +1,4 @@
-import type { Env } from "@eien/shared";
+import type { Env } from "@eien/core";
 import { createModels, createProvider, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {
@@ -18,7 +18,7 @@ import {
 export * from "./config.ts";
 
 /** Provider id used for the legacy single-endpoint `.env` configuration. */
-export const PROVIDER_ID = "eien";
+const PROVIDER_ID = "eien";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -58,7 +58,7 @@ function apiKeyAuth(provider: string, config: ProviderConfig) {
 }
 
 /** The model the agent runs on when no JSON catalog is configured. */
-export function resolveModelId(env: Env): string {
+function resolveModelId(env: Env): string {
     const id = env.MODEL_MAIN ?? env.LLM_MODEL;
     if (!id) throw new Error("No model configured. Set MODEL_MAIN in .env, or create models.json.");
     return id;

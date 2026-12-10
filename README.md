@@ -11,12 +11,12 @@ control-plane memory tools.
 ## Architecture
 
 ```
- Telegram ─┐                                         ┌─> Telegram
- Web       ┼─> InputHub ─> gateway ─> agent runtime ─> OutputRouter ┼─> Web
- ...      ─┘   (@eien/io)  commands    (@eien/agent)   (@eien/io)  └─> ...
-                                         │
-                                         ├─ pi-durable + SQLite (state/eien.sqlite)
-                                         └─ sandbox (Docker container, or sbx microVM)
+ Telegram ─┐                                        ┌─> Telegram
+ Web       ┼─> gateway ─> agent runtime ─> outbox ─────┼─> Web
+ ...      ─┘   commands   (@eien/agent)   (gateway)    └─> ...
+                              │
+                              ├─ pi-durable + SQLite (state/eien.sqlite)
+                              └─ sandbox (Docker container, or sbx microVM)
 ```
 
 The agent loop knows only **addresses** (`{ service, chat }`), never the
@@ -33,7 +33,7 @@ indicators are all in `@eien/telegram`.
   `DeliveryFailed`, never a throw.
   Each renders them its own way or ignores them. A service can also contribute
   a `promptHint`, which is added to the system prompt for its chats.
-- The `OutputRouter` strips em dashes from everything the bot sends, whatever
+- The gateway's outbox strips em dashes from everything the bot sends, whatever
   the service.
 
 Adding a service means implementing one or both interfaces and registering it in
@@ -99,7 +99,7 @@ restart to add providers, models, or keys.
 
 ## Environment
 
-Validated by `packages/shared/src/env.ts`; empty values count as unset. Secrets
+Validated by `packages/core/src/env.ts`; empty values count as unset. Secrets
 stay in the gateway process, never in prompts, tool results, or the sandbox.
 
 Three files, all gitignored:
@@ -207,7 +207,7 @@ open `http://127.0.0.1:8787`.
   answers go back to the channel that asked.
 - **Live view.** The transcript shows every tool call with its output, the
   answer as it is written, and running tools as they stream. It reads the
-  conversation through `ConversationFeed` in `@eien/io`, keyed by the same
+  conversation through `ConversationFeed` in `@eien/core`, keyed by the same
   address the runtime already uses.
 - **Files.** Attach up to 10 files of 25 MB per message (they land in
   `/work/uploads`); files the agent sends (up to 100 MB) are downloadable and
@@ -361,16 +361,15 @@ works because the gateway runs on the host.
 ## Layout
 
 ```
-packages/io/          input/output contracts, InputHub, OutputRouter
+packages/core/        service contracts, conversation feed, env schema, logger, formatting
 prompts/              persona and system-prompt source files (SOUL.md)
 packages/agent/       durable runtime, tools, schedules, subagents, SQLite adapter
 packages/telegram/    Telegram input + output service
 packages/web/         web input + output service: HTTP API, WebSocket feed, token auth
 apps/web/             React web app (Vite), served by packages/web
-packages/gateway/     composition root and commands
+packages/gateway/     composition root, commands, and the outbox
 packages/llm/         pi-ai model registry for an OpenAI-compatible endpoint
 packages/sandbox/     docker and sbx backends, file helpers, path confinement
-packages/shared/      env schema, logger, formatting
 tests/                tests, one folder per package
 sandbox/              Docker sandbox image, sbx bootstrap and egress policy
 deploy/               systemd setup and teardown

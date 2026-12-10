@@ -15,11 +15,10 @@ export default defineConfig({
         alias: [
             { find: /^@eien\/web\/protocol$/, replacement: eien("web/src/protocol.ts") },
             { find: /^@eien\/agent$/, replacement: eien("agent/src/index.ts") },
-            { find: /^@eien\/io$/, replacement: eien("io/src/index.ts") },
             { find: /^@eien\/llm$/, replacement: eien("llm/src/index.ts") },
             { find: /^@eien\/sandbox$/, replacement: eien("sandbox/src/index.ts") },
-            { find: /^@eien\/shared\/format$/, replacement: eien("shared/src/format.ts") },
-            { find: /^@eien\/shared$/, replacement: eien("shared/src/index.ts") },
+            { find: /^@eien\/core\/format$/, replacement: eien("core/src/format.ts") },
+            { find: /^@eien\/core$/, replacement: eien("core/src/index.ts") },
             { find: /^@eien\/telegram$/, replacement: eien("telegram/src/index.ts") },
             { find: /^@eien\/web$/, replacement: eien("web/src/index.ts") },
         ],

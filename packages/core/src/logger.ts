@@ -1,6 +1,6 @@
 /** Minimal structured (JSON-lines) logger for host-side code. */
 
-export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
+const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
 export type LogContext = Record<string, unknown>;

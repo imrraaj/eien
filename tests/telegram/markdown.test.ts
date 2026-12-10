@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { htmlToPlainText, renderInline, toTelegramChunks } from "../../packages/telegram/src/markdown.ts";
+import { htmlToPlainText, toTelegramChunks } from "../../packages/telegram/src/markdown.ts";
 
-describe("renderInline", () => {
+describe("inline markdown", () => {
+    const renderInline = (text: string) => toTelegramChunks(text)[0];
     test("renders bold, italic, strike, and inline code", () => {
         expect(renderInline("**a** _b_ ~~c~~ `d < e`")).toBe("<b>a</b> <i>b</i> <s>c</s> <code>d &lt; e</code>");
     });

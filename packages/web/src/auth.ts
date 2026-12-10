@@ -4,7 +4,7 @@ const COOKIE = "eien_session";
 const MAX_AGE_SECONDS = 30 * 86_400;
 
 /** Cookie value derived from the access token, so the token itself never sits in the browser. */
-export function sessionValue(token: string): string {
+function sessionValue(token: string): string {
     return createHmac("sha256", token).update("eien-web-session").digest("base64url");
 }
 

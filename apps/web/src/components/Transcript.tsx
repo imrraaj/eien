@@ -1,4 +1,4 @@
-import { formatBytes } from "@eien/shared/format";
+import { formatBytes } from "@eien/core/format";
 import type { FeedItem } from "@eien/web/protocol";
 import { Fragment, useMemo } from "react";
 import { fileUrl } from "../api.ts";

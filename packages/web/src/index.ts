@@ -1,14 +1,15 @@
 import {
     DeliveryFailed,
+    formatBytes,
     type Address,
     type Attachment,
     type ConversationFeed,
     type InboundSink,
     type InputService,
+    type Logger,
     type OutboundMessage,
     type OutputService,
-} from "@eien/io";
-import { formatBytes, type Logger } from "@eien/shared";
+} from "@eien/core";
 import { Result } from "better-result";
 import type { Server, ServerWebSocket } from "bun";
 import { randomUUID } from "node:crypto";

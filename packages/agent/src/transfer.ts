@@ -1,4 +1,4 @@
-import type { Attachment, DeliveryFailed, OutboundMessage } from "@eien/io";
+import { formatBytes, type Attachment, type DeliveryFailed, type OutboundMessage } from "@eien/core";
 import {
     makeSandboxDir,
     resolveInRoot,
@@ -7,7 +7,6 @@ import {
     type InvalidPath,
     type Sandbox,
 } from "@eien/sandbox";
-import { formatBytes } from "@eien/shared";
 import { Result, TaggedError } from "better-result";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

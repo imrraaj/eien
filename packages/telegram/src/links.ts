@@ -1,5 +1,4 @@
-import type { Attachment, Author } from "@eien/io";
-import { errorText } from "@eien/shared";
+import { errorText, type Attachment, type Author } from "@eien/core";
 import { Result, TaggedError } from "better-result";
 import { GrammyError, type Api } from "grammy";
 import type { Message } from "grammy/types";

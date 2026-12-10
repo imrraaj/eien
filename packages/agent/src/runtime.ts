@@ -20,11 +20,11 @@ import {
     type ConversationFeed,
     type DeliveryFailed,
     type FeedItem,
+    type Logger,
     type OutboundMessage,
-} from "@eien/io";
+} from "@eien/core";
 import { type createModelsRegistry } from "@eien/llm";
 import type { CommandFailed, Sandbox } from "@eien/sandbox";
-import type { Logger } from "@eien/shared";
 import { Result } from "better-result";
 import { dirname, join } from "node:path";
 import type { WebOptions } from "./web.ts";
@@ -42,7 +42,7 @@ import { NoChat, exportFile, intake } from "./transfer.ts";
 const CHORD = BACKGROUND_CONTEXT;
 const HISTORY_PAGE = 50;
 
-/** Where the runtime sends what the agent says. `OutputRouter` from `@eien/io` is one. */
+/** Where the runtime sends what the agent says; the gateway routes it to the owning service. */
 export interface Outbox {
     send(to: Address, message: OutboundMessage): Promise<Result<void, DeliveryFailed>>;
 }

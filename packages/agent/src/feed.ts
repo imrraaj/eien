@@ -1,5 +1,5 @@
 import type { EntryRecord, LiveState as DurableLive } from "@earendil-works/pi-durable";
-import type { FeedItem, LiveState } from "@eien/io";
+import type { FeedItem, LiveState } from "@eien/core";
 import { answerText } from "./entries.ts";
 
 /** Tool results and outputs are cut here: the transcript is for reading, not for replaying. */
