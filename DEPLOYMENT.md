@@ -254,7 +254,7 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
    EnvironmentFile=/opt/eien/.env.docker
    EnvironmentFile=/var/lib/eien/runtime.env
    ExecStartPre=+/usr/local/sbin/eien-docker-access
-   ExecStart=/usr/local/bin/bun --no-env-file /opt/eien/packages/gateway/src/index.ts
+   ExecStart=/opt/bun/bin/bun --no-env-file /opt/eien/packages/gateway/src/index.ts
    Restart=always
    RestartSec=5
    KillMode=control-group
