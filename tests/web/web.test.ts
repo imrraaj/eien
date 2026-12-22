@@ -17,6 +17,10 @@ describe("web service", () => {
     const inbound: InboundEvent[] = [];
     const subscriptions: Array<{ chat: string; after: number }> = [];
 
+    let stopped = 0;
+    /** Held back by the test that closes a socket while its subscription opens. */
+    let opening: Promise<void> | undefined;
+
     const feed: ConversationFeed = {
         history: async (from, options) => ({
             items: [
@@ -29,8 +33,9 @@ describe("web service", () => {
         }),
         subscribe: async (from, after, listener) => {
             subscriptions.push({ chat: `${from.service}:${from.chat}`, after });
+            await opening;
             listener({ kind: "live", live: { busy: false, tools: [] } } satisfies FeedEvent);
-            return async () => undefined;
+            return async () => void stopped++;
         },
     };
 
@@ -156,6 +161,23 @@ describe("web service", () => {
         expect(await download.text()).toBe("report body");
         expect((await call("/api/files/..%2F..%2Fsecret.txt")).status).toBe(404);
         expect((await call("/api/files/not-a-file-id")).status).toBe(404);
+    });
+
+    test("stops a subscription whose client left while it was opening", async () => {
+        let release = () => {};
+        opening = new Promise((resolve) => (release = resolve));
+        const before = subscriptions.length;
+        const socket = new WebSocket(`${base.replace("http", "ws")}/api/events`, { headers: { cookie } } as never);
+        while (subscriptions.length === before) await Bun.sleep(5);
+        const stoppedBefore = stopped;
+        const closed = new Promise((resolve) => (socket.onclose = resolve));
+        socket.close();
+        await closed;
+        await Bun.sleep(20);
+        release();
+        opening = undefined;
+        await Bun.sleep(20);
+        expect(stopped).toBe(stoppedBefore + 1);
     });
 
     test("reports files over its limit as DeliveryFailed", async () => {

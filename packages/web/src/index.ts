@@ -52,7 +52,7 @@ export interface WebServiceOptions {
 export type WebService = InputService & OutputService & { readonly url: () => string | undefined };
 
 /** Per-socket state: where its feed starts, and how to stop the subscription. */
-type SocketData = { after: number; stop?: () => Promise<void> };
+type SocketData = { after: number; closed?: boolean; stop?: () => Promise<void> };
 type Socket = ServerWebSocket<SocketData>;
 
 const SECURITY_HEADERS = {
@@ -230,12 +230,21 @@ export function createWebService(options: WebServiceOptions): WebService {
                 websocket: {
                     async open(socket) {
                         sockets.add(socket);
-                        socket.data.stop = await feed.subscribe(WEB_ADDRESS, socket.data.after, (event) =>
-                            socket.send(JSON.stringify({ type: "feed", event } satisfies ServerMessage)),
-                        );
+                        try {
+                            const stop = await feed.subscribe(WEB_ADDRESS, socket.data.after, (event) =>
+                                socket.send(JSON.stringify({ type: "feed", event } satisfies ServerMessage)),
+                            );
+                            // The client may have left while the subscription was opening.
+                            if (socket.data.closed) await stop();
+                            else socket.data.stop = stop;
+                        } catch (error) {
+                            log.error("could not open the conversation feed", { error });
+                            socket.close(1011, "feed unavailable");
+                        }
                     },
                     async close(socket) {
                         sockets.delete(socket);
+                        socket.data.closed = true;
                         await socket.data.stop?.();
                     },
                     message() {
