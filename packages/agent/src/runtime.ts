@@ -200,9 +200,8 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         );
         const watch = await conversation.watch(CHORD, { from: (delivered + 1) as EntryId });
 
-        watch.start(async (call) => {
-            if (call.kind !== "value") return;
-            for (const entry of call.value.entries) {
+        const forward = async (view: typeof watch.value): Promise<void> => {
+            for (const entry of view.entries) {
                 if (entry.id <= delivered) continue;
                 delivered = entry.id;
                 if (entry.kind !== "pi.assistant" || callsTools(entry)) continue;
@@ -215,6 +214,16 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                     doc.delivered = Math.max(doc.delivered, entry.id);
                 }, CHORD);
             }
+        };
+
+        // The watch reports changes only: an answer the last process stored but never sent is
+        // already in the first view. Sending it must not hold up startup, only later answers.
+        let backlog: Promise<void> | undefined = forward(watch.value)
+            .catch((error: unknown) => log.error("could not deliver earlier answers", { to, error }))
+            .finally(() => (backlog = undefined));
+        watch.start(async (call) => {
+            if (backlog) await backlog;
+            if (call.kind === "value") await forward(call.value);
         });
     }
 

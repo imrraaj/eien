@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Result } from "better-result";
 import type { Address, FeedEvent, OutboundMessage } from "../../packages/core/src/index.ts";
@@ -83,6 +84,7 @@ describe("agent runtime", () => {
     async function open(
         outbox: ReturnType<typeof recordingOutbox>["outbox"],
         memoryPath?: string,
+        storagePath = join(dir, "eien.sqlite"),
     ): Promise<AgentRuntime> {
         const env = loadEnv({
             LLM_BASE_URL: `http://localhost:${model.server.port}/v1`,
@@ -91,7 +93,7 @@ describe("agent runtime", () => {
             MODELS_PATH: join(dir, "models.json"),
         });
         return createAgentRuntime({
-            storagePath: join(dir, "eien.sqlite"),
+            storagePath,
             models: createModelsRegistry(env),
             model: { provider: "eien", modelId: "fake" },
             maxTurns: 5,
@@ -136,6 +138,36 @@ describe("agent runtime", () => {
         ]);
         const history = model.requests.at(-1)!.messages.map((message) => message.role);
         expect(history).toEqual(["system", "user", "assistant", "user"]);
+    });
+
+    test("an answer stored but never sent is delivered after a restart", async () => {
+        const path = join(dir, "stranded.sqlite");
+        // A send that never settles stands in for a process that died while sending.
+        const stuck: OutboundMessage[] = [];
+        const first = await open(
+            {
+                send: (_to, message) => {
+                    if (message.kind !== "text") return Promise.resolve(Result.ok(undefined));
+                    stuck.push(message);
+                    return new Promise(() => undefined);
+                },
+            },
+            undefined,
+            path,
+        );
+        await first.prompt(chat, "stranded", "stranded-1");
+        while (stuck.length === 0) await Bun.sleep(5);
+        // `close` waits for the stuck send, so copy the database instead, as a crash would leave it.
+        const copy = join(dir, "stranded-copy.sqlite");
+        const db = new Database(path);
+        db.run("VACUUM INTO ?", [copy]);
+        db.close();
+
+        const out = recordingOutbox();
+        const second = await open(out.outbox, undefined, copy);
+        await out.until((message) => message.kind === "text" && message.text === "echo: stranded");
+        await second.close();
+        expect(out.sent.filter(([, message]) => message.kind === "text")).toHaveLength(1);
     });
 
     test("a repeated request id is admitted once", async () => {
