@@ -22,6 +22,15 @@ describe("scrubDashes", () => {
         expect(scrubDashes("left – right")).toBe("left, right");
     });
 
+    test("turns a dash that opens a line or fills a table cell into a hyphen", () => {
+        expect(scrubDashes("Items:\n— one\n— two — three")).toBe("Items:\n- one\n- two, three");
+        expect(scrubDashes("> quote\n\n— Einstein")).toBe("> quote\n\n- Einstein");
+        expect(scrubDashes("> — nested")).toBe("> - nested");
+        expect(scrubDashes("| a | — | – | b |")).toBe("| a | - | - | b |");
+        // The text after inline code is not the start of a line.
+        expect(scrubDashes("`x` — y")).toBe("`x`, y");
+    });
+
     test("leaves code alone", () => {
         const block = "```py\nprint('a — b')\n```";
         expect(scrubDashes(`x — y\n${block}\nx — y`)).toBe(`x, y\n${block}\nx, y`);

@@ -4,16 +4,27 @@ import { Result } from "better-result";
 /** Fenced blocks (closed or running to the end) and inline code. */
 const CODE = /^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/gm;
 
+/** A dash that opens a line (a list item, an attribution) or fills a table cell is not a pause in a sentence. */
+const OPENING_DASH = /^([ \t]*(?:>[ \t]*)*)(?:—[ \t]*|–[ \t]+)(?=\S)/gm;
+const CELL_DASH = /(\|[ \t]*)[—–](?=[ \t]*\|)/g;
+
 /** House style for everything the bot says: no em dashes, and no spaced en dashes used as one. Code is left alone. */
 export function scrubDashes(text: string): string {
-    const scrub = (prose: string) => prose.replace(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
+    const scrub = (prose: string, start: number) =>
+        prose
+            // Prose right after inline code continues its line.
+            .replace(OPENING_DASH, (match, lead: string, at: number) =>
+                at > 0 || start === 0 || text[start - 1] === "\n" ? `${lead}- ` : match,
+            )
+            .replace(CELL_DASH, "$1-")
+            .replace(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
     let scrubbed = "";
     let end = 0;
     for (const code of text.matchAll(CODE)) {
-        scrubbed += scrub(text.slice(end, code.index)) + code[0];
+        scrubbed += scrub(text.slice(end, code.index), end) + code[0];
         end = code.index + code[0].length;
     }
-    return scrubbed + scrub(text.slice(end));
+    return scrubbed + scrub(text.slice(end), end);
 }
 
 function styled(message: OutboundMessage): OutboundMessage {
