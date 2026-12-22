@@ -142,7 +142,8 @@ async function main(): Promise<void> {
             case "schedules":
                 return reply(event, formatSchedules(await runtime.schedules(from), Date.now()));
             case "unschedule": {
-                const target = args[0];
+                // Names may contain spaces, as in "daily report".
+                const target = args.join(" ");
                 if (!target) return reply(event, "Usage: /unschedule <name>");
                 const cancelled = await runtime.cancelSchedule(from, target);
                 return reply(event, cancelled ? `Cancelled "${target}".` : `No schedule named "${target}".`);
