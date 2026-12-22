@@ -119,7 +119,7 @@ Tracked examples are `.env.example`, `.env.docker.example`, and
 
 ## Using it
 
-Commands: `/reset`, `/schedules`, `/unschedule <name>`, `/model`, `/models`,
+Commands: `/stop`, `/reset`, `/schedules`, `/unschedule <name>`, `/model`, `/models`,
 `/setmodel <ref>`, `/status`, `/help`. Telegram also has `/id`, which shows chat
 and user IDs.
 
@@ -162,6 +162,9 @@ new message instead and the placeholder is removed.
 **Long pastes.** Telegram splits a text over 4096 characters into several
 messages. The bot waits a second for the rest and treats them as one request, up
 to 32,000 characters.
+
+**Stopping.** `/stop` ends the current run, the command it is running, busy
+subagents, and anything queued. Schedules are kept.
 
 **Forwards.** A forwarded message reaches the agent marked with its author, as
 material rather than instructions.

@@ -30,7 +30,7 @@ import { Result } from "better-result";
 import { dirname, join } from "node:path";
 import type { WebOptions } from "./web.ts";
 import { Chats, Delivery } from "./chats.ts";
-import { answerText, callsTools } from "./entries.ts";
+import { answerText, callsTools, wasAborted } from "./entries.ts";
 import { MemoryStore, createMemoryTools } from "./memory.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
 import { Schedule, Schedules, removeSchedule, scheduleInfos, scheduleTool } from "./schedules.ts";
@@ -92,6 +92,8 @@ export interface AgentRuntime {
     ): Promise<Result<void, CommandFailed>>;
     /** Clear the chat's context. A run in flight finishes first; resolves with whether there was one. */
     reset(chat: Address): Promise<{ afterRun: boolean }>;
+    /** Stop the run in flight, everything queued behind it, and busy subagents. Resolves with whether there was any. */
+    stop(chat: Address): Promise<boolean>;
     /** Switch every open conversation and its subagents to another model in the registry. */
     setModel(model: ModelRef): Promise<void>;
     schedules(chat: Address): Promise<ScheduleInfo[]>;
@@ -276,7 +278,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             for (const entry of view.entries) {
                 if (entry.id <= delivered) continue;
                 delivered = entry.id;
-                if (entry.kind !== "pi.assistant" || callsTools(entry)) continue;
+                if (entry.kind !== "pi.assistant" || callsTools(entry) || wasAborted(entry)) continue;
                 const text = answerText(entry);
                 if (!text) continue;
 
@@ -357,6 +359,8 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             // The chat is not idle, nor the request over, before its answer is out.
             if (settled.status === "done" && settled.answer !== undefined)
                 await untilForwarded(conversationId, settled.answer);
+            if (settled.status === "unanswered" && settled.reason === "aborted" && !closing)
+                await send(to, { kind: "status", status: "stopped", request });
             const failure = failureText(settled);
             if (failure) await send(to, { kind: "text", text: failure, request });
         } catch (error) {
@@ -426,6 +430,19 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             );
             await conversation.reset(undefined, CHORD);
             return { afterRun };
+        },
+
+        async stop(chat) {
+            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const busy = await conversation.commit(async (tx) => {
+                const ids = [conversation.id, ...(await subagentsOf(tx, conversation.id)).map(([, id]) => id)];
+                const running: ConversationId[] = [];
+                for (const id of ids) if ((await tx.doc(LiveDoc, id)).run !== undefined) running.push(id);
+                return running;
+            }, CHORD);
+            // The chat first, or a stopped worker's silence could be taken up by the run it reports to.
+            for (const id of busy) await (await harness.conversation(id, CHORD))?.abort(CHORD);
+            return busy.length > 0;
         },
 
         async setModel(model) {

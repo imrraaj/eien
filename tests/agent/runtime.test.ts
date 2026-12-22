@@ -34,7 +34,11 @@ function fakeModelServer() {
                             type: "function",
                             function: {
                                 name: "subagent",
-                                arguments: JSON.stringify({ action: order[1], name: order[2], message: "worker task" }),
+                                arguments: JSON.stringify({
+                                    action: order[1],
+                                    name: order[2],
+                                    message: order[2] === "slowpoke" ? "slow question" : "worker task",
+                                }),
                             },
                         },
                     ],
@@ -222,6 +226,39 @@ describe("agent runtime", () => {
         expect(answers.find(({ text }) => text === "echo: slow question")?.request).toBe("ask-2");
         expect(answers.find(({ text }) => text.includes("[subagent scout finished]"))?.request).toBeUndefined();
         expect(answers.filter(({ request }) => request === "ask-1")).toHaveLength(1);
+    });
+
+    test("stop ends the run and the queue without an answer, and the chat still works", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "stop.sqlite"));
+        expect(await runtime.stop(chat)).toBe(false);
+        await runtime.prompt(chat, "slow question", "stop-1");
+        await runtime.prompt(chat, "queued question", "stop-2");
+        expect(await runtime.stop(chat)).toBe(true);
+        await out.until((message) => message.kind === "status" && message.status === "idle");
+        await runtime.prompt(chat, "after", "stop-3");
+        await out.until((message) => message.kind === "text");
+        await runtime.close();
+
+        const stopped = out.sent.flatMap(([, message]) =>
+            message.kind === "status" && message.status === "stopped" ? [message.request] : [],
+        );
+        expect(stopped.sort()).toEqual(["stop-1", "stop-2"]);
+        expect(out.sent.flatMap(([, message]) => (message.kind === "text" ? [message.text] : []))).toEqual([
+            "echo: after",
+        ]);
+    });
+
+    test("stop ends a busy subagent, which then reports nothing", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "stop-worker.sqlite"));
+        await runtime.prompt(chat, "spawn slowpoke", "stop-worker");
+        await out.until((message) => message.kind === "text");
+        expect(await runtime.stop(chat)).toBe(true);
+        await Bun.sleep(500);
+        expect(await runtime.stop(chat)).toBe(false);
+        await runtime.close();
+        expect(JSON.stringify(out.sent)).not.toContain("[subagent slowpoke");
     });
 
     test("reset says whether a run has to finish first", async () => {

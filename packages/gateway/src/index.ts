@@ -23,6 +23,7 @@ type Source = Pick<InboundEvent, "from" | "id">;
 const HELP = [
     "Send me a task; I work in the sandbox with bash, read, write, and edit.",
     "",
+    "/stop: stop what I'm doing, including subagents and queued messages",
     "/reset: clear this chat's context",
     "/schedules: list reminders and repeating tasks",
     "/unschedule <name>: cancel one",
@@ -134,6 +135,8 @@ async function main(): Promise<void> {
             case "start":
             case "help":
                 return reply(event, HELP);
+            case "stop":
+                return reply(event, (await runtime.stop(from)) ? "Stopped." : "Nothing is running.");
             case "reset": {
                 const { afterRun } = await runtime.reset(from);
                 return reply(

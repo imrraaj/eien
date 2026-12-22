@@ -529,6 +529,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 if (message.status === "idle") {
                     stopWorking(chat);
                     scheduleThinkingCleanup(chat);
+                } else if (message.status === "stopped") {
+                    const placeholder = message.request && thinking.take(chat, message.request);
+                    if (placeholder) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                 } else if (message.status === "steered") {
                     // This input joined the run in flight; its own placeholder gets no answer.
                     const placeholder = message.request && thinking.take(chat, message.request);

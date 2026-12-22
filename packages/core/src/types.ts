@@ -93,7 +93,8 @@ export type OutboundMessage =
       }
     | {
           readonly kind: "status";
-          readonly status: "working" | "queued" | "steered" | "idle";
+          /** `stopped`: the user cancelled this request, so no answer will come. */
+          readonly status: "working" | "queued" | "steered" | "stopped" | "idle";
           /** Id of the inbound event the status is about; absent for `idle`, which is about the chat. */
           readonly request?: string;
       };
