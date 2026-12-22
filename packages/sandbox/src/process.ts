@@ -86,6 +86,8 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
 
         child.on("close", (code) => finish(code ?? 1));
 
+        // A command that exits before reading its input breaks the pipe; its exit code tells the story.
+        child.stdin.on("error", () => undefined);
         if (options.stdin !== undefined) child.stdin.end(options.stdin);
         else child.stdin.end();
     });
