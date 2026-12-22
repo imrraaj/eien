@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { rm } from "node:fs/promises";
 import { createLogger, type InboundEvent } from "../../packages/core/src/index.ts";
 import { createTelegramService, type TelegramOptions } from "../../packages/telegram/src/index.ts";
 
@@ -116,5 +117,30 @@ describe("telegram service", () => {
             ["sendDocument", undefined],
             ["sendMessage", undefined],
         ]);
+    });
+
+    test("turns an album into one request with every file", async () => {
+        const { telegram, events } = await start();
+        const group = { id: -5, type: "supergroup", title: "g" };
+        const photo = (id: string) => [{ file_id: id, file_unique_id: id, width: 1, height: 1, file_size: 5 }];
+        telegram.push({ media_group_id: "m", photo: photo("one") }, group);
+        telegram.push({ media_group_id: "m", photo: photo("two"), caption: "eien compare these" }, group);
+        telegram.push({ media_group_id: "m", photo: photo("three") }, group);
+        // Nobody addressed the bot here, so nothing may be downloaded or answered.
+        telegram.push({ media_group_id: "other", photo: photo("four") }, group);
+        await until(() => events.length > 0);
+        await Bun.sleep(50);
+
+        expect(events).toHaveLength(1);
+        const [event] = events;
+        if (event?.kind !== "message") throw new Error("expected a message");
+        cleanups.push(() => Promise.all(event.attachments.map((file) => rm(file.localPath))));
+        expect(event.text).toBe("compare these");
+        expect(event.attachments.map((file) => file.name)).toEqual([
+            "photo-one.jpg",
+            "photo-two.jpg",
+            "photo-three.jpg",
+        ]);
+        expect(telegram.calls.filter((call) => call.method === "getFile")).toHaveLength(3);
     });
 });

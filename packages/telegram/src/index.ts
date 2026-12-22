@@ -14,6 +14,7 @@ import {
 } from "@eien/core";
 import { Result } from "better-result";
 import { Bot, InputFile, type Api, type Context } from "grammy";
+import type { Message } from "grammy/types";
 import { createReadStream } from "node:fs";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
@@ -30,6 +31,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_CAPTION_CHARS = 1_024;
 /** Only a genuinely long run gets a message; short ones just show typing. */
 const SLOW_RUN_MS = 60_000;
+/** How long an album must be quiet before it counts as complete. */
+const ALBUM_WAIT_MS = 1_000;
 const TYPING_REFRESH_MS = 4_500;
 /** Reading more than a few linked messages per input is slow and rarely useful. */
 const MAX_LINKS = 3;
@@ -60,6 +63,8 @@ export interface TelegramOptions {
     apiRoot?: string;
     log: Logger;
 }
+
+type FileContext = Context & { message: Message };
 
 /** Telegram over long polling: an input and an output service in one. */
 export type TelegramService = InputService & OutputService;
@@ -308,32 +313,59 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         await emit(ctx, { kind: "command", from, id, name, args });
     });
 
+    /** Handle one file message, or the messages of an album, as a single request. */
+    async function receiveFiles(parts: readonly FileContext[]): Promise<void> {
+        const addressed = parts.flatMap((ctx) => {
+            const text = addressedText(ctx, ctx.message.caption ?? "", ctx.message.caption_entities);
+            return text === undefined ? [] : [{ ctx, text }];
+        });
+        // Only one message of an album carries the caption, and in a group that is what addresses us.
+        const lead = addressed.find(({ text }) => text !== "") ?? addressed[0];
+        if (!lead) return;
+        const { ctx, text } = lead;
+
+        const downloads = await Promise.all(parts.map((part) => downloadAttachment(bot.api, part.message, fileRoot)));
+        const attachments = downloads.flatMap((each) => (each.isOk() && each.value ? [each.value] : []));
+        const failure = downloads.find((each) => each.isErr());
+        if (failure?.isErr()) {
+            const which = parts.length === 1 ? "that file" : "every file";
+            await ctx
+                .reply(`Could not receive ${which}: ${failure.error.message.slice(0, 500)}`)
+                .catch(() => undefined);
+        }
+        if (attachments.length === 0) return;
+        await emit(ctx, {
+            kind: "message",
+            from: addressOf(ctx),
+            id: `telegram:${parts[0]!.update.update_id}`,
+            text,
+            attachments,
+            author: groupAuthor(ctx),
+        });
+    }
+
+    /** Albums still arriving: Telegram sends each file as its own message and never says which is last. */
+    const albums = new Map<string, { parts: FileContext[]; timer: ReturnType<typeof setTimeout> }>();
+
+    async function finishAlbum(key: string): Promise<void> {
+        const album = albums.get(key);
+        if (!album) return;
+        clearTimeout(album.timer);
+        albums.delete(key);
+        await receiveFiles(album.parts).catch((error: unknown) => log.error("could not receive an album", { error }));
+    }
+
     bot.on(
         ["message:document", "message:photo", "message:video", "message:audio", "message:voice", "message:video_note"],
         async (ctx) => {
-            const text = addressedText(ctx, ctx.message.caption ?? "", ctx.message.caption_entities);
-            if (text === undefined) return;
-
-            const downloaded = await downloadAttachment(bot.api, ctx.message, fileRoot);
-            if (downloaded.isErr()) {
-                await ctx
-                    .reply(`Could not receive that file: ${downloaded.error.message.slice(0, 500)}`)
-                    .catch(() => undefined);
-                return;
-            }
-            const attachment = downloaded.value;
-            if (!attachment) {
-                await ctx.reply("Unsupported attachment type.");
-                return;
-            }
-            const id = `telegram:${ctx.update.update_id}`;
-            await emit(ctx, {
-                kind: "message",
-                from: addressOf(ctx),
-                id,
-                text,
-                attachments: [attachment],
-                author: groupAuthor(ctx),
+            const group = ctx.message.media_group_id;
+            if (group === undefined) return receiveFiles([ctx]);
+            const key = `${ctx.chat.id}:${group}`;
+            const album = albums.get(key);
+            clearTimeout(album?.timer);
+            albums.set(key, {
+                parts: [...(album?.parts ?? []), ctx],
+                timer: setTimeout(() => void finishAlbum(key), ALBUM_WAIT_MS),
             });
         },
     );
@@ -454,6 +486,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         },
 
         async stop() {
+            await Promise.all([...albums.keys()].map(finishAlbum));
             for (const chat of [...working.keys()]) stopWorking(chat);
             await bot.stop();
             await polling?.catch(() => undefined);
