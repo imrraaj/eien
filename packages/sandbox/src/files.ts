@@ -15,6 +15,7 @@ export interface ReadResult {
     path: string;
     text: string;
     startLine: number;
+    /** The last line returned; before `startLine` when the file has none there. */
     endLine: number;
     truncated: boolean;
 }
@@ -37,7 +38,10 @@ export async function readText(
     );
     if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, "read failed"));
 
-    return Result.ok({ path: absolute, text: run.output, startLine: start, endLine: end, truncated: run.truncated });
+    // Truncated output is missing its middle, so only a complete one can be counted.
+    const lines = run.output === "" ? 0 : run.output.replace(/\n$/, "").split("\n").length;
+    const endLine = run.truncated ? end : start + lines - 1;
+    return Result.ok({ path: absolute, text: run.output, startLine: start, endLine, truncated: run.truncated });
 }
 
 export async function writeText(

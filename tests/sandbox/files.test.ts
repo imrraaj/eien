@@ -43,7 +43,20 @@ describe("file helpers", () => {
 
         expect(result.path).toBe("/work/notes.txt");
         expect(result.text).toBe("one\ntwo\n");
+        expect([result.startLine, result.endLine]).toEqual([1, 2]);
         expect(sandbox.calls[0]?.command).toContain("'/work/notes.txt'");
+    });
+
+    test("readText reports the lines it returned, not the ones asked for", async () => {
+        const lines = async (output: string, truncated = false) => {
+            const sandbox = new FakeSandbox(() => ({ ...ok(output), truncated }));
+            const read = (await readText(sandbox, "x", { offset: 10, limit: 50 })).unwrap();
+            return [read.startLine, read.endLine];
+        };
+        expect(await lines("a\nb\nno newline")).toEqual([10, 12]);
+        expect(await lines("\n")).toEqual([10, 10]);
+        expect(await lines("")).toEqual([10, 9]);
+        expect(await lines("a\n… cut …\nz", true)).toEqual([10, 59]);
     });
 
     test("readText rejects paths outside the root before running anything", async () => {

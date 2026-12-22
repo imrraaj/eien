@@ -41,13 +41,15 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
 
     const read = defineTool({
         name: "read",
-        description: "Read a UTF-8 text file from the sandbox workspace.",
+        description:
+            "Read a UTF-8 text file from the sandbox workspace: `limit` lines (default 400, at most 2000) from line `offset`.",
         parameters: obj({ path: str(), offset: opt(num()), limit: opt(num()) }),
         execute: async (args) =>
             fromResult(
-                (await readText(sandbox, args.path, { offset: args.offset, limit: args.limit })).map(
-                    (file) =>
-                        `${file.path} (lines ${file.startLine}-${file.endLine})${file.truncated ? " [truncated]" : ""}\n${file.text || "(empty)"}`,
+                (await readText(sandbox, args.path, { offset: args.offset, limit: args.limit })).map((file) =>
+                    file.endLine < file.startLine
+                        ? `${file.path} (${file.startLine === 1 ? "empty" : `no line ${file.startLine}`})`
+                        : `${file.path} (lines ${file.startLine}-${file.endLine})${file.truncated ? " [truncated]" : ""}\n${file.text}`,
                 ),
             ),
     });
