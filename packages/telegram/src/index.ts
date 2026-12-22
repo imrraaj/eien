@@ -20,6 +20,7 @@ import { authorFrom, senderOf } from "./author.ts";
 import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markdown.ts";
 import { groupGate, type GroupGateInput } from "./mentions.ts";
 import { messageLinks, readLinkedMessage } from "./links.ts";
+import { Placeholders } from "./placeholders.ts";
 import { composeInbound, fitContext, quoteBlock, type InboundContext } from "./quote.ts";
 import { declinesReply, hasContent, splitMessage } from "./text.ts";
 
@@ -32,7 +33,7 @@ const TYPING_REFRESH_MS = 4_500;
 const MAX_LINKS = 3;
 
 const SLOW_TEXT = "Still on it. I'll post the result here when it's done.";
-const QUEUED_TEXT = "Got it, I'll fold that in at my next step.";
+const QUEUED_TEXT = "Got it, I'll answer that when the current reply is done.";
 const THINKING_TEXT = "Thinking…";
 const STEERED_TEXT = "Folded into the current reply.";
 
@@ -77,8 +78,8 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     const bot = new Bot(token);
     /** The newest message each chat sent us, quoted by the next answer. */
     const replyTargets = new Map<string, number>();
-    /** "Thinking…" placeholders waiting to be edited into an answer, oldest first per chat. */
-    const thinking = new Map<string, number[]>();
+    /** "Thinking…" placeholders waiting to be edited into an answer. */
+    const thinking = new Placeholders();
     /** Typing loops and slow-run notices for chats with work in flight. */
     const working = new Map<string, () => void>();
     let sink: InboundSink | undefined;
@@ -91,58 +92,26 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         ctx.chat?.type === "private" || !ctx.from ? undefined : authorFrom(ctx.from);
 
     /** Post the immediate "Thinking…" reply the answer will later replace. */
-    async function postThinking(chat: string, replyTo: number | undefined): Promise<number | undefined> {
+    async function postThinking(chat: string, request: string, replyTo: number | undefined): Promise<void> {
         const reply =
             replyTo === undefined
                 ? {}
                 : { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } };
         try {
             const sent = await bot.api.sendMessage(chat, THINKING_TEXT, reply);
-            const pending = thinking.get(chat) ?? [];
-            pending.push(sent.message_id);
-            thinking.set(chat, pending);
-            return sent.message_id;
+            thinking.add(chat, request, sent.message_id);
         } catch (error) {
             log.warn("could not post thinking placeholder", { chat, error });
-            return undefined;
         }
-    }
-
-    /** Claim the oldest placeholder, if any, so the next answer edits it instead of sending fresh. */
-    function takeThinking(chat: string): number | undefined {
-        const pending = thinking.get(chat);
-        const id = pending?.shift();
-        if (id === undefined) return undefined;
-        if (pending!.length === 0) thinking.delete(chat);
-        return id;
-    }
-
-    /** Claim the newest placeholder: the one posted for the message that just steered. */
-    function takeNewestThinking(chat: string): number | undefined {
-        const pending = thinking.get(chat);
-        const id = pending?.pop();
-        if (id === undefined) return undefined;
-        if (pending!.length === 0) thinking.delete(chat);
-        return id;
-    }
-
-    function hasThinking(chat: string): boolean {
-        return (thinking.get(chat)?.length ?? 0) > 0;
     }
 
     /** Drop placeholders a run never answered, but give a late watcher time to claim them first. */
     function scheduleThinkingCleanup(chat: string): void {
-        const snapshot = thinking.get(chat);
-        if (!snapshot?.length) return;
-        const ids = new Set(snapshot);
+        const unanswered = thinking.admitted(chat);
+        if (unanswered.length === 0) return;
         setTimeout(() => {
-            const pending = thinking.get(chat);
-            if (!pending) return;
-            const left = pending.filter((id) => ids.has(id));
-            const kept = pending.filter((id) => !ids.has(id));
-            if (kept.length === 0) thinking.delete(chat);
-            else thinking.set(chat, kept);
-            for (const id of left) void bot.api.deleteMessage(chat, id).catch(() => undefined);
+            for (const id of unanswered)
+                if (thinking.drop(chat, id)) void bot.api.deleteMessage(chat, id).catch(() => undefined);
         }, 15_000);
     }
 
@@ -157,14 +126,14 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         }
     }
 
-    async function sendAnswer(chat: string, text: string): Promise<void> {
+    /** Send text in place of a placeholder: that of `request`, or for a run's answer the next one waiting. */
+    async function sendAnswer(chat: string, text: string, request: string | undefined): Promise<void> {
+        const placeholder = request === undefined ? thinking.takeAnswered(chat) : thinking.take(chat, request);
         if (declinesReply(text)) {
             // The run declined to answer: drop its placeholder instead of sending it.
-            const placeholder = takeThinking(chat);
             if (placeholder !== undefined) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
             return;
         }
-        const placeholder = takeThinking(chat);
         if (placeholder === undefined) return sendChunks(bot.api, chat, text, replyTargets.get(chat));
 
         const [first = "", ...rest] = toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT);
@@ -259,7 +228,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         const chat = event.from.chat;
         if (ctx.message) replyTargets.set(chat, ctx.message.message_id);
         // Show the placeholder before reading quoted or linked messages: that can take a moment.
-        if (event.kind === "message") await postThinking(chat, ctx.message?.message_id);
+        if (event.kind === "message") await postThinking(chat, event.id, ctx.message?.message_id);
         // A reply to a bot message is the user's signal to fold this into the run in flight.
         let quoted: InboundContext | undefined;
         if (event.kind === "message") {
@@ -279,7 +248,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         } catch (error) {
             log.error("inbound event failed", { from: outbound.from, error });
             const text = `Something broke: ${errorText(error).slice(0, 500)}`;
-            const placeholder = takeThinking(chat);
+            const placeholder = thinking.take(chat, event.id);
             if (placeholder === undefined) await ctx.reply(text).catch(() => undefined);
             else if (!(await editThinking(chat, placeholder, text, false)))
                 await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
@@ -391,7 +360,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     async function deliver(chat: string, message: OutboundMessage): Promise<void> {
         switch (message.kind) {
             case "text":
-                return sendAnswer(chat, message.text);
+                return sendAnswer(chat, message.text, message.request);
             case "choices": {
                 const keyboard = message.choices.map((choice) => [
                     {
@@ -410,7 +379,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             }
             case "file": {
                 // A file replaces the pending placeholder: keep its caption there when there is one.
-                const placeholder = takeThinking(chat);
+                const placeholder = thinking.takeAnswered(chat);
                 if (placeholder !== undefined) {
                     const applied =
                         message.caption === undefined
@@ -429,14 +398,15 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                     scheduleThinkingCleanup(chat);
                 } else if (message.status === "steered") {
                     // This input joined the run in flight; its own placeholder gets no answer.
-                    const placeholder = takeNewestThinking(chat);
-                    if (placeholder !== undefined) {
+                    const placeholder = message.request && thinking.take(chat, message.request);
+                    if (placeholder) {
                         if (!(await editThinking(chat, placeholder, STEERED_TEXT, false)))
                             await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                     }
                 } else {
                     startWorking(chat);
-                    if (message.status === "queued" && !hasThinking(chat)) await bot.api.sendMessage(chat, QUEUED_TEXT);
+                    const shown = message.request !== undefined && thinking.admit(chat, message.request);
+                    if (message.status === "queued" && !shown) await bot.api.sendMessage(chat, QUEUED_TEXT);
                 }
                 return;
         }

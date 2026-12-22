@@ -73,6 +73,8 @@ export type OutboundMessage =
           readonly text: string;
           /** Transcript entry this answer came from; absent for notices such as a failed run. */
           readonly entry?: number;
+          /** Id of the inbound event this replies to directly, such as a command; absent for agent answers. */
+          readonly request?: string;
       }
     | {
           readonly kind: "choices";
@@ -87,7 +89,12 @@ export type OutboundMessage =
           readonly size: number;
           readonly caption?: string;
       }
-    | { readonly kind: "status"; readonly status: "working" | "queued" | "steered" | "idle" };
+    | {
+          readonly kind: "status";
+          readonly status: "working" | "queued" | "steered" | "idle";
+          /** Id of the inbound event the status is about; absent for `idle`, which is about the chat. */
+          readonly request?: string;
+      };
 
 /** A destination for agent output. Limits it cannot meet come back as `DeliveryFailed`, never as a throw. */
 export interface OutputService {

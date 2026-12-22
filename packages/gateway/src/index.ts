@@ -9,7 +9,6 @@ import {
 import {
     createLogger,
     loadEnv,
-    type Address,
     type ConversationFeed,
     type Env,
     type InboundEvent,
@@ -24,6 +23,9 @@ import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
 
 const MAX_INPUT_CHARS = 8_000;
+/** The inbound event a reply belongs to. */
+type Source = Pick<InboundEvent, "from" | "id">;
+
 const WEB_APP_DIR = new URL("../../../apps/web/dist", import.meta.url).pathname;
 
 const HELP = [
@@ -123,17 +125,19 @@ async function main(): Promise<void> {
     });
     feed = runtime;
 
-    async function reply(to: Address, text: string): Promise<void> {
-        const sent = await outputs.send(to, { kind: "text", text });
-        if (sent.isErr()) log.warn("could not reply", { to, error: sent.error });
+    /** Answer one inbound event directly, without a run. */
+    async function reply(event: Source, text: string): Promise<void> {
+        const sent = await outputs.send(event.from, { kind: "text", text, request: event.id });
+        if (sent.isErr()) log.warn("could not reply", { to: event.from, error: sent.error });
     }
 
     /** Render the model catalog as one-click buttons; the active model is starred. */
-    async function offerModels(to: Address): Promise<void> {
+    async function offerModels(event: Source): Promise<void> {
+        const to = event.from;
         const active = llm.selection.ref;
         if (to.service !== "telegram") {
             const lines = llm.catalog.map((entry) => `${entry.ref === active ? "*" : " "} ${entry.ref}`);
-            return reply(to, ["Pick a model with /setmodel <ref>.", ...lines].join("\n"));
+            return reply(event, ["Pick a model with /setmodel <ref>.", ...lines].join("\n"));
         }
         const choices = llm.catalog.map((entry, index) => ({
             label: `${entry.ref === active ? "*" : "  "} ${entry.ref}`,
@@ -148,46 +152,47 @@ async function main(): Promise<void> {
     }
 
     /** Switch the live runtime and remember the choice across restarts. */
-    async function setModel(to: Address, next: ModelSelection): Promise<void> {
+    async function setModel(event: Source, next: ModelSelection): Promise<void> {
         await runtime.setModel({ provider: next.provider, modelId: next.modelId });
         try {
             llm.remember(next);
         } catch (error) {
             log.warn("could not persist model selection", { ref: next.ref, error });
         }
-        return reply(to, `Model set to ${next.ref}.`);
+        return reply(event, `Model set to ${next.ref}.`);
     }
 
-    async function command(from: Address, name: string, args: readonly string[]): Promise<void> {
+    async function command(event: Extract<InboundEvent, { kind: "command" }>): Promise<void> {
+        const { from, name, args } = event;
         switch (name) {
             case "start":
             case "help":
-                return reply(from, HELP);
+                return reply(event, HELP);
             case "reset":
                 await runtime.reset(from);
-                return reply(from, "Context cleared.");
+                return reply(event, "Context cleared.");
             case "schedules":
-                return reply(from, formatSchedules(await runtime.schedules(from), Date.now()));
+                return reply(event, formatSchedules(await runtime.schedules(from), Date.now()));
             case "unschedule": {
                 const target = args[0];
-                if (!target) return reply(from, "Usage: /unschedule <name>");
+                if (!target) return reply(event, "Usage: /unschedule <name>");
                 const cancelled = await runtime.cancelSchedule(from, target);
-                return reply(from, cancelled ? `Cancelled "${target}".` : `No schedule named "${target}".`);
+                return reply(event, cancelled ? `Cancelled "${target}".` : `No schedule named "${target}".`);
             }
             case "model":
-                return reply(from, `Model: ${llm.selection.ref}`);
+                return reply(event, `Model: ${llm.selection.ref}`);
             case "models":
-                return offerModels(from);
+                return offerModels(event);
             case "setmodel": {
                 const wanted = args.join(" ").trim();
-                if (!wanted) return offerModels(from);
+                if (!wanted) return offerModels(event);
                 const next = llm.select(wanted);
-                if (!next) return reply(from, `No model matches "${wanted}". Use /models to pick one.`);
-                return setModel(from, next);
+                if (!next) return reply(event, `No model matches "${wanted}". Use /models to pick one.`);
+                return setModel(event, next);
             }
             case "status":
                 return reply(
-                    from,
+                    event,
                     [
                         `sandbox: ${sandbox.driver} (${sandbox.name}, ${sandbox.root})`,
                         `model: ${llm.selection.ref}`,
@@ -197,29 +202,29 @@ async function main(): Promise<void> {
                     ].join("\n"),
                 );
             default:
-                return reply(from, "Unknown command. Try /help.");
+                return reply(event, "Unknown command. Try /help.");
         }
     }
 
     async function handle(event: InboundEvent): Promise<void> {
-        if (event.kind === "command") return command(event.from, event.name, event.args);
+        if (event.kind === "command") return command(event);
         if (event.kind === "callback") {
             const index = Number(/^model:(\d+)$/.exec(event.data)?.[1]);
             const entry = Number.isInteger(index) ? llm.catalog[index] : undefined;
-            if (!entry) return reply(event.from, "That choice expired. Run /models again.");
+            if (!entry) return reply(event, "That choice expired. Run /models again.");
             const next = llm.select(entry.ref);
-            if (!next) return reply(event.from, `No model matches "${entry.ref}".`);
-            return setModel(event.from, next);
+            if (!next) return reply(event, `No model matches "${entry.ref}".`);
+            return setModel(event, next);
         }
         if (event.text.length > MAX_INPUT_CHARS) {
-            return reply(event.from, `Message too long (${event.text.length} chars). The limit is ${MAX_INPUT_CHARS}.`);
+            return reply(event, `Message too long (${event.text.length} chars). The limit is ${MAX_INPUT_CHARS}.`);
         }
-        if (!event.text && event.attachments.length === 0) return reply(event.from, "How can I help?");
+        if (!event.text && event.attachments.length === 0) return reply(event, "How can I help?");
         const admitted = await runtime.prompt(event.from, event.text, event.id, event.attachments, {
             steer: event.replyToBot === true,
             author: event.author,
         });
-        if (admitted.isErr()) await reply(event.from, `Could not store the attachment: ${admitted.error.message}`);
+        if (admitted.isErr()) await reply(event, `Could not store the attachment: ${admitted.error.message}`);
     }
 
     let stopping = false;

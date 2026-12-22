@@ -269,16 +269,16 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         return conversation;
     }
 
-    async function track(to: Address, settled: Promise<SettledSubmissionRecord>): Promise<void> {
+    async function track(to: Address, request: string, settled: Promise<SettledSubmissionRecord>): Promise<void> {
         const key = addressKey(to);
         inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
         try {
             const failure = failureText(await settled);
-            if (failure) await send(to, { kind: "text", text: failure });
+            if (failure) await send(to, { kind: "text", text: failure, request });
         } catch (error) {
             if (closing) return;
             log.error("run crashed", { to, error });
-            await send(to, { kind: "text", text: "That run crashed. Check the logs." });
+            await send(to, { kind: "text", text: "That run crashed. Check the logs.", request });
         } finally {
             const left = (inFlight.get(key) ?? 1) - 1;
             if (left > 0) inFlight.set(key, left);
@@ -324,9 +324,10 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             await send(from, {
                 kind: "status",
                 status: steered ? "steered" : admitted.busy ? "queued" : "working",
+                request: requestId,
             });
             const submission = await harness.submission(admitted.id, CHORD);
-            if (submission) void track(from, submission.wait(CHORD));
+            if (submission) void track(from, requestId, submission.wait(CHORD));
             return Result.ok(undefined);
         },
 

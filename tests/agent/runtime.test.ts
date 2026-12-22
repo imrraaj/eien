@@ -116,7 +116,7 @@ describe("agent runtime", () => {
         await runtime.close();
 
         expect(out.sent.map(([, message]) => message)).toEqual([
-            { kind: "status", status: "working" },
+            { kind: "status", status: "working", request: "req-1" },
             { kind: "text", text: "echo: hello", entry: expect.any(Number) },
             { kind: "status", status: "idle" },
         ]);
@@ -178,7 +178,9 @@ describe("agent runtime", () => {
         await first.prompt(chat, "slow question", "slow-1");
         await first.close();
         await Bun.sleep(20);
-        expect(before.sent.map(([, message]) => message)).toEqual([{ kind: "status", status: "working" }]);
+        expect(before.sent.map(([, message]) => message)).toEqual([
+            { kind: "status", status: "working", request: "slow-1" },
+        ]);
 
         const after = recordingOutbox();
         const second = await open(after.outbox, undefined, path);
