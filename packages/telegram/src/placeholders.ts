@@ -16,11 +16,11 @@ export class Placeholders {
         this.#chats.set(chat, [...(this.#chats.get(chat) ?? []), { messageId, request, postedAt, admitted: false }]);
     }
 
-    /** Mark a request as accepted. False when it has no placeholder. */
-    admit(chat: string, request: string): boolean {
+    /** Mark a request as accepted. Returns its placeholder, if it has one. */
+    admit(chat: string, request: string): number | undefined {
         const found = this.#chats.get(chat)?.find((each) => each.request === request);
         if (found) found.admitted = true;
-        return found !== undefined;
+        return found?.messageId;
     }
 
     /** How long the placeholder of one request has been waiting; 0 when there is none. */

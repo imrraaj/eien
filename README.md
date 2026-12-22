@@ -161,8 +161,8 @@ new message instead and the placeholder is removed.
 
 **Steering.** While a run is working, replying to one of the bot's messages
 folds the new message into that run — its placeholder becomes "Folded into the
-current reply." Any other message is queued as a separate request and gets its
-own run and answer once the current one finishes. A single long tool call still
+current reply." Any other message is queued as a separate request: its placeholder
+says so, and it gets its own run and answer once the current one finishes. A single long tool call still
 has to finish before either is seen.
 
 **Long runs.** Short runs only show typing. A run still going after a minute

@@ -42,7 +42,7 @@ const MAX_SOURCES = 1_000;
 const MAX_LINKS = 3;
 
 const SLOW_TEXT = "Still on it. I'll post the result here when it's done.";
-const QUEUED_TEXT = "Got it, I'll answer that when the current reply is done.";
+const QUEUED_TEXT = "Queued. I'll answer this when the current reply is done.";
 const THINKING_TEXT = "Thinking…";
 const STEERED_TEXT = "Folded into the current reply.";
 
@@ -473,8 +473,10 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                     }
                 } else {
                     startWorking(chat);
-                    const shown = message.request !== undefined && thinking.admit(chat, message.request);
-                    if (message.status === "queued" && !shown) await bot.api.sendMessage(chat, QUEUED_TEXT);
+                    const placeholder = message.request && thinking.admit(chat, message.request);
+                    if (message.status !== "queued") return;
+                    if (placeholder) await bot.api.editMessageText(chat, placeholder, QUEUED_TEXT);
+                    else await bot.api.sendMessage(chat, QUEUED_TEXT);
                 }
                 return;
         }

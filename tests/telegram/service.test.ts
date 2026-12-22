@@ -170,6 +170,7 @@ describe("telegram service", () => {
         await service.send("7", { kind: "text", text: "daily report" });
         await service.send("7", { kind: "text", text: "my answer", request });
 
+        expect(telegram.calls.find((call) => call.method === "editMessageText")?.body.text).toStartWith("Queued.");
         const report = telegram.calls.find((call) => call.body.text === "daily report");
         expect(report?.method).toBe("sendMessage");
         expect(report?.body.reply_parameters).toBeUndefined();
