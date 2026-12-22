@@ -182,7 +182,8 @@ gets a "still on it" message. Single bash commands may run up to 15 minutes.
 **Durability.** Conversations, the chat map, and a per-chat delivery marker live
 in `state/eien.sqlite`. A run interrupted by a restart resumes from its last
 committed step, and answers are delivered exactly where the last process left
-off: none dropped, none repeated.
+off. An answer is repeated only if the process dies between sending and
+recording it, and lost only if the service refuses it (the failure is logged).
 
 **Files.** Photos, videos, audio, voice notes, and documents are saved to
 `/work/uploads` and referenced in the prompt. `send_file` sends a workspace file
