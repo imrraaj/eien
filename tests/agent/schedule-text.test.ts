@@ -22,11 +22,24 @@ describe("parseDelay", () => {
         expect(parseDelay("soon")).toBeUndefined();
         expect(parseDelay("0m")).toBeUndefined();
         expect(parseDelay("-2m")).toBeUndefined();
-        expect(parseDelay("2m 30s")).toBeUndefined();
+        expect(parseDelay("2m soon")).toBeUndefined();
+        expect(parseDelay("1h30")).toBeUndefined();
+    });
+
+    test("adds up several units", () => {
+        expect(parseDelay("2m 30s")).toBe(150_000);
+        expect(parseDelay("1h30m")).toBe(5_400_000);
     });
 });
 
 describe("formatDuration", () => {
+    test("keeps the second unit instead of rounding it away", () => {
+        expect(formatDuration(5_400_000)).toBe("1h 30m");
+        expect(formatDuration(90_000)).toBe("1m 30s");
+        expect(formatDuration(129_600_000)).toBe("1d 12h");
+        expect(formatDuration(86_399_000)).toBe("1d");
+    });
+
     test("picks the largest whole unit", () => {
         expect(formatDuration(45_000)).toBe("45s");
         expect(formatDuration(900_000)).toBe("15m");

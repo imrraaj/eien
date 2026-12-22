@@ -256,8 +256,8 @@ and cannot spawn workers of their own.
 
 `schedule({ name, prompt, delay: "2m" })` stores a task that sleeps, then submits
 `prompt` back into the chat. `every: "15m"` repeats it; repeats missed while the
-process was down are skipped, not replayed. Delays are single-unit (`30s`, `2m`,
-`1h`, `2d`), at most 30 days; repeats are at least 10 seconds apart.
+process was down are skipped, not replayed. Delays look like `30s`, `2m`,
+`1h 30m` or `2d`, at most 30 days; repeats are at least 10 seconds apart.
 
 `/schedules` lists them and `/unschedule <name>` cancels one without a model
 turn. Cancelling deletes the schedule's entry; its sleeping task ends itself

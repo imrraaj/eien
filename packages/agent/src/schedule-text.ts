@@ -1,36 +1,31 @@
 /** Delays, durations, and schedule listing shared by the tool and the bot commands. */
 
-/** Parse a delay like "30s", "2m", "1h", "2d"; a bare number is minutes. */
+const UNIT_MS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const PART = "(\\d+(?:\\.\\d+)?)\\s*(s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?)";
+
+/** Parse a delay like "30s", "2m", "1h 30m", "2d"; a bare number is minutes. */
 export function parseDelay(input: string): number | undefined {
-    const match = input
-        .trim()
-        .toLowerCase()
-        .match(/^(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?)?$/);
-    if (!match) return undefined;
+    const text = input.trim().toLowerCase();
+    const bare = /^\d+(?:\.\d+)?$/.test(text) ? `${text}m` : text;
+    if (!new RegExp(`^${PART}(?:\\s*${PART})*$`).test(bare)) return undefined;
 
-    const value = Number(match[1]);
-    if (!Number.isFinite(value) || value <= 0) return undefined;
-
-    const unit = match[2] ?? "m";
-    const factor = unit.startsWith("s")
-        ? 1_000
-        : unit.startsWith("h")
-          ? 3_600_000
-          : unit.startsWith("d")
-            ? 86_400_000
-            : 60_000;
-    return Math.round(value * factor);
+    let total = 0;
+    for (const [, value, unit] of bare.matchAll(new RegExp(PART, "g"))) total += Number(value) * UNIT_MS[unit![0]!]!;
+    return Number.isFinite(total) && total > 0 ? Math.round(total) : undefined;
 }
 
-/** Compact human duration: 45s, 15m, 2h, 3d. */
+/** Compact human duration in at most two units: 45s, 15m, 1h 30m, 1d 12h. */
 export function formatDuration(ms: number): string {
     const seconds = Math.max(1, Math.round(ms / 1_000));
+    const pair = (total: number, size: number, big: string, small: string) => {
+        const rest = total % size;
+        return `${Math.floor(total / size)}${big}${rest === 0 ? "" : ` ${rest}${small}`}`;
+    };
     if (seconds < 60) return `${seconds}s`;
+    if (seconds < 3_600) return pair(seconds, 60, "m", "s");
     const minutes = Math.round(seconds / 60);
-    if (minutes < 60) return `${minutes}m`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${hours}h`;
-    return `${Math.round(hours / 24)}d`;
+    if (minutes < 1_440) return pair(minutes, 60, "h", "m");
+    return pair(Math.round(minutes / 60), 24, "d", "h");
 }
 
 export interface ScheduleInfo {
