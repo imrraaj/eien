@@ -138,7 +138,7 @@ describe("agent runtime", () => {
 
         expect(out.sent.map(([, message]) => message)).toEqual([
             { kind: "status", status: "working", request: "req-1" },
-            { kind: "text", text: "echo: hello" },
+            { kind: "text", text: "echo: hello", request: "req-1" },
             { kind: "status", status: "idle" },
         ]);
         expect(model.requests[0]?.messages[0]?.role).toBe("system");
@@ -156,7 +156,7 @@ describe("agent runtime", () => {
         await runtime.close();
 
         expect(out.sent.filter(([, message]) => message.kind === "text")).toEqual([
-            [chat, { kind: "text", text: "echo: again" }],
+            [chat, { kind: "text", text: "echo: again", request: "req-2" }],
         ]);
         const history = model.requests.at(-1)!.messages.map((message) => message.role);
         expect(history).toEqual(["system", "user", "assistant", "user"]);
@@ -207,6 +207,21 @@ describe("agent runtime", () => {
         const second = await open(after.outbox, undefined, path);
         await after.until((message) => message.kind === "text" && message.text === "echo: slow question");
         await second.close();
+    });
+
+    test("answers name the request they belong to, and a worker's report names none", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "requests.sqlite"));
+        await runtime.prompt(chat, "spawn scout", "ask-1");
+        await runtime.prompt(chat, "slow question", "ask-2");
+        await out.until((message) => message.kind === "text" && message.text.includes("[subagent scout finished]"));
+        await out.until((message) => message.kind === "text" && message.text === "echo: slow question");
+        await runtime.close();
+
+        const answers = out.sent.flatMap(([, message]) => (message.kind === "text" ? [message] : []));
+        expect(answers.find(({ text }) => text === "echo: slow question")?.request).toBe("ask-2");
+        expect(answers.find(({ text }) => text.includes("[subagent scout finished]"))?.request).toBeUndefined();
+        expect(answers.filter(({ request }) => request === "ask-1")).toHaveLength(1);
     });
 
     test("reset says whether a run has to finish first", async () => {

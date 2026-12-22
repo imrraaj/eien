@@ -3,15 +3,11 @@ interface Placeholder {
     readonly messageId: number;
     /** Id of the inbound event it was posted for. */
     readonly request: string;
-    /** The agent accepted the request, so a run's answer may claim it. */
+    /** The agent accepted the request, so a run will answer it or end without an answer. */
     admitted: boolean;
 }
 
-/**
- * The pending placeholders of each chat, oldest first. Direct replies claim the one of
- * their own request; answers, which arrive in the order requests were admitted, claim the
- * oldest admitted one. A placeholder still being prepared is therefore never taken early.
- */
+/** The pending placeholders of each chat. Each belongs to one request, and only that request's answer may claim it. */
 export class Placeholders {
     readonly #chats = new Map<string, Placeholder[]>();
 
@@ -29,11 +25,6 @@ export class Placeholders {
     /** Claim the placeholder of one request, if it is still pending. */
     take(chat: string, request: string): number | undefined {
         return this.#remove(chat, (each) => each.request === request);
-    }
-
-    /** Claim the oldest placeholder whose request was accepted. */
-    takeAnswered(chat: string): number | undefined {
-        return this.#remove(chat, (each) => each.admitted);
     }
 
     /** Message ids of accepted requests that have not been answered. */

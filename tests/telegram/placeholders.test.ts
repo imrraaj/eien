@@ -10,19 +10,8 @@ describe("Placeholders", () => {
 
         expect(pending.take("c", "a-command")).toBeUndefined();
         expect(pending.take("c", "too-long")).toBe(2);
-        expect(pending.takeAnswered("c")).toBe(1);
-    });
-
-    test("answers claim accepted requests in order and never one still being prepared", () => {
-        const pending = new Placeholders();
-        pending.add("c", "a", 1);
-        pending.add("c", "b", 2);
-        expect(pending.takeAnswered("c")).toBeUndefined();
-        pending.admit("c", "a");
-        pending.admit("c", "b");
-        expect(pending.takeAnswered("c")).toBe(1);
-        expect(pending.takeAnswered("c")).toBe(2);
-        expect(pending.takeAnswered("c")).toBeUndefined();
+        expect(pending.take("c", "run")).toBe(1);
+        expect(pending.take("c", "run")).toBeUndefined();
     });
 
     test("cleanup only sees accepted requests and notices ones claimed meanwhile", () => {

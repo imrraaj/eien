@@ -161,6 +161,21 @@ describe("telegram service", () => {
         expect(texts).toEqual(["<b>hi</b>", "hi", "<b>blocked</b>"]);
     });
 
+    test("a scheduled answer leaves the placeholder of a waiting question alone", async () => {
+        const { telegram, events, service } = await start();
+        telegram.push({ text: "my question" });
+        await until(() => events.length === 1);
+        const request = events[0]!.id;
+        await service.send("7", { kind: "status", status: "queued", request });
+        await service.send("7", { kind: "text", text: "daily report" });
+        await service.send("7", { kind: "text", text: "my answer", request });
+
+        const report = telegram.calls.find((call) => call.body.text === "daily report");
+        expect(report?.method).toBe("sendMessage");
+        expect(report?.body.reply_parameters).toBeUndefined();
+        expect(telegram.calls.find((call) => call.body.text === "my answer")?.method).toBe("editMessageText");
+    });
+
     test("turns an album into one request with every file", async () => {
         const { telegram, events } = await start();
         const group = { id: -5, type: "supergroup", title: "g" };

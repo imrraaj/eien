@@ -111,6 +111,7 @@ async function main(): Promise<void> {
             kind: "choices",
             text: "Pick a model. * marks the current one.",
             choices,
+            request: event.id,
         });
         if (sent.isErr()) log.warn("could not send model picker", { to, error: sent.error });
     }

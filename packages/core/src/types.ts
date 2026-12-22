@@ -71,13 +71,15 @@ export type OutboundMessage =
     | {
           readonly kind: "text";
           readonly text: string;
-          /** Id of the inbound event this replies to directly, such as a command; absent for agent answers. */
+          /** Id of the inbound event this answers; absent when nobody asked, such as a scheduled task. */
           readonly request?: string;
       }
     | {
           readonly kind: "choices";
           readonly text: string;
           readonly choices: readonly Choice[];
+          /** Id of the inbound event this answers. */
+          readonly request?: string;
       }
     | {
           readonly kind: "file";
@@ -86,6 +88,8 @@ export type OutboundMessage =
           readonly name: string;
           readonly size: number;
           readonly caption?: string;
+          /** Id of the inbound event the run sending it works on; absent for a scheduled task. */
+          readonly request?: string;
       }
     | {
           readonly kind: "status";

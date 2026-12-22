@@ -10,6 +10,9 @@ import {
     type ConversationId,
     type EntryId,
     type SettledSubmissionRecord,
+    type Submission,
+    type SubmissionId,
+    type Tx,
 } from "@earendil-works/pi-durable";
 import {
     addressKey,
@@ -136,6 +139,38 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     /** Unsettled submissions per chat; the chat goes idle when this reaches zero. */
     const inFlight = new Map<string, number>();
 
+    /** Requests from the chat that are not answered yet, oldest first, to tell their answers from scheduled ones. */
+    const requests = new Map<ConversationId, Map<SubmissionId, string>>();
+
+    /** The oldest request of the chat that `matches`; undefined when the chat did not ask for this. */
+    async function requestOf(
+        conversationId: ConversationId,
+        matches: (tx: Tx, id: SubmissionId) => Promise<boolean> | boolean,
+    ): Promise<string | undefined> {
+        const open = requests.get(conversationId);
+        if (!open || open.size === 0) return undefined;
+        return harness.commit(async (tx) => {
+            for (const [id, request] of open) if (await matches(tx, id)) return request;
+            return undefined;
+        }, CHORD);
+    }
+
+    /** The newest entry of each conversation that has been handed to its chat, and who waits for more. */
+    const forwarded = new Map<ConversationId, { upTo: number; waiting: Array<{ entry: number; done: () => void }> }>();
+
+    function markForwarded(conversationId: ConversationId, entry: number): void {
+        const { upTo, waiting } = forwarded.get(conversationId) ?? { upTo: 0, waiting: [] };
+        const reached = Math.max(upTo, entry);
+        forwarded.set(conversationId, { upTo: reached, waiting: waiting.filter((each) => each.entry > reached) });
+        for (const each of waiting) if (each.entry <= reached) each.done();
+    }
+
+    function untilForwarded(conversationId: ConversationId, entry: number): Promise<void> {
+        const progress = forwarded.get(conversationId);
+        if (!progress || progress.upTo >= entry) return Promise.resolve();
+        return new Promise((done) => void progress.waiting.push({ entry, done }));
+    }
+
     /** Set while shutting down: runs cut short here resume in the next process, so they did not fail. */
     let closing = false;
 
@@ -148,7 +183,13 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     async function deliverFile(conversationId: ConversationId, path: string, caption?: string) {
         const to = addresses.get(conversationId);
         if (!to) return Result.err(new NoChat({ message: "this conversation has no chat to send files to" }));
-        return exportFile(sandbox, path, caption, (message) => outbox.send(to, message));
+        const request = await requestOf(conversationId, async (tx, id) => {
+            const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs;
+            return inputs?.includes(id) === true;
+        });
+        return exportFile(sandbox, path, caption, (message) =>
+            outbox.send(to, request === undefined ? message : { ...message, request }),
+        );
     }
 
     const toolsExtension = defineExtension({
@@ -220,9 +261,18 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             async (tx) => (await tx.doc(Delivery, conversation.id)).delivered,
             CHORD,
         );
+        markForwarded(conversation.id, delivered);
         const watch = await conversation.watch(CHORD, { from: (delivered + 1) as EntryId });
 
         const forward = async (view: typeof watch.value): Promise<void> => {
+            try {
+                await forwardNew(view);
+            } finally {
+                // Even after a failure: nothing may wait for these entries forever.
+                markForwarded(conversation.id, view.entries.at(-1)?.id ?? 0);
+            }
+        };
+        const forwardNew = async (view: typeof watch.value): Promise<void> => {
             for (const entry of view.entries) {
                 if (entry.id <= delivered) continue;
                 delivered = entry.id;
@@ -230,7 +280,12 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                 const text = answerText(entry);
                 if (!text) continue;
 
-                await send(to, { kind: "text", text });
+                // The commit that stored the answer also settled the requests it answers.
+                const request = await requestOf(
+                    conversation.id,
+                    async (tx, id) => (await tx.submission(id))?.answer === entry.id,
+                );
+                await send(to, { kind: "text", text, ...(request === undefined ? {} : { request }) });
                 await conversation.commit(async (tx) => {
                     const doc = await tx.doc(Delivery, conversation.id);
                     doc.delivered = Math.max(doc.delivered, entry.id);
@@ -289,17 +344,27 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         return conversation;
     }
 
-    async function track(to: Address, request: string, settled: Promise<SettledSubmissionRecord>): Promise<void> {
+    async function track(
+        to: Address,
+        request: string,
+        conversationId: ConversationId,
+        submission: Submission,
+    ): Promise<void> {
         const key = addressKey(to);
         inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
         try {
-            const failure = failureText(await settled);
+            const settled = await submission.wait(CHORD);
+            // The chat is not idle, nor the request over, before its answer is out.
+            if (settled.status === "done" && settled.answer !== undefined)
+                await untilForwarded(conversationId, settled.answer);
+            const failure = failureText(settled);
             if (failure) await send(to, { kind: "text", text: failure, request });
         } catch (error) {
             if (closing) return;
             log.error("run crashed", { to, error });
             await send(to, { kind: "text", text: "That run crashed. Check the logs.", request });
         } finally {
+            requests.get(conversationId)?.delete(submission.id);
             const left = (inFlight.get(key) ?? 1) - 1;
             if (left > 0) inFlight.set(key, left);
             else {
@@ -340,6 +405,8 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                 return { busy, id };
             }, CHORD);
 
+            const open = requests.get(conversation.id) ?? new Map<SubmissionId, string>();
+            requests.set(conversation.id, open.set(admitted.id, requestId));
             const steered = admitted.busy && options.steer === true;
             await send(from, {
                 kind: "status",
@@ -347,7 +414,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                 request: requestId,
             });
             const submission = await harness.submission(admitted.id, CHORD);
-            if (submission) void track(from, requestId, submission.wait(CHORD));
+            if (submission) void track(from, requestId, conversation.id, submission);
             return Result.ok(undefined);
         },
 

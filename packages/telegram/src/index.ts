@@ -34,6 +34,8 @@ const SLOW_RUN_MS = 60_000;
 /** How long an album must be quiet before it counts as complete. */
 const ALBUM_WAIT_MS = 1_000;
 const TYPING_REFRESH_MS = 4_500;
+/** Requests whose message is remembered; far more than can be waiting for an answer. */
+const MAX_SOURCES = 1_000;
 /** Reading more than a few linked messages per input is slow and rarely useful. */
 const MAX_LINKS = 3;
 
@@ -100,14 +102,22 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     delivery.config.use(retryTransient(options.retryDelayMs));
     /** Where the Bot API serves this bot's files; contains the token. */
     const fileRoot = `${apiRoot}/file/bot${token}`;
-    /** The newest message each chat sent us, quoted by the next answer. */
-    const replyTargets = new Map<string, number>();
+    /** The message behind each recent request, quoted by its answer. */
+    const sources = new Map<string, number>();
     /** "Thinking…" placeholders waiting to be edited into an answer. */
     const thinking = new Placeholders();
     /** Typing loops and slow-run notices for chats with work in flight. */
     const working = new Map<string, () => void>();
     let sink: InboundSink | undefined;
     let polling: Promise<void> | undefined;
+
+    const sourceOf = (request: string | undefined) => (request === undefined ? undefined : sources.get(request));
+
+    function rememberSource(request: string, messageId: number): void {
+        sources.set(request, messageId);
+        // Maps iterate in insertion order: the first key is the oldest.
+        if (sources.size > MAX_SOURCES) sources.delete(sources.keys().next().value!);
+    }
 
     const addressOf = (ctx: Context): Address => ({ service: "telegram", chat: String(ctx.chat!.id) });
 
@@ -150,15 +160,15 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         }
     }
 
-    /** Send text in place of a placeholder: that of `request`, or for a run's answer the next one waiting. */
+    /** Send text in place of the placeholder of `request`, or as a new message when there is none. */
     async function sendAnswer(chat: string, text: string, request: string | undefined): Promise<void> {
-        const placeholder = request === undefined ? thinking.takeAnswered(chat) : thinking.take(chat, request);
+        const placeholder = request === undefined ? undefined : thinking.take(chat, request);
         if (declinesReply(text)) {
             // The run declined to answer: drop its placeholder instead of sending it.
             if (placeholder !== undefined) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
             return;
         }
-        if (placeholder === undefined) return sendChunks(delivery, chat, text, replyTargets.get(chat));
+        if (placeholder === undefined) return sendChunks(delivery, chat, text, sourceOf(request));
 
         const [first = "", ...rest] = toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT);
         if (first === "") {
@@ -172,7 +182,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             (await editThinking(chat, placeholder, htmlToPlainText(first), false));
         if (!edited) {
             await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            return sendChunks(delivery, chat, text, replyTargets.get(chat));
+            return sendChunks(delivery, chat, text, sourceOf(request));
         }
         await sendHtml(delivery, chat, rest, undefined);
     }
@@ -243,7 +253,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
     async function emit(ctx: Context, event: InboundEvent): Promise<void> {
         const chat = event.from.chat;
-        if (ctx.message) replyTargets.set(chat, ctx.message.message_id);
+        if (ctx.message) rememberSource(event.id, ctx.message.message_id);
         // Show the placeholder before reading quoted or linked messages: that can take a moment.
         if (event.kind === "message") await postThinking(chat, event.id, ctx.message?.message_id);
         // A reply to a bot message is the user's signal to fold this into the run in flight.
@@ -412,7 +422,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                         callback_data: choice.data.slice(0, 64),
                     },
                 ]);
-                const replyTo = replyTargets.get(chat);
+                const replyTo = sourceOf(message.request);
                 await delivery.sendMessage(chat, message.text, {
                     reply_markup: { inline_keyboard: keyboard },
                     ...(replyTo === undefined
@@ -424,13 +434,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             case "file": {
                 const { caption } = message;
                 const fits = caption === undefined || caption.length <= MAX_CAPTION_CHARS;
-                // A file replaces the pending placeholder: keep its caption there when there is one.
-                const placeholder = thinking.takeAnswered(chat);
-                if (placeholder !== undefined) {
-                    const applied =
-                        caption === undefined || !fits ? false : await editThinking(chat, placeholder, caption, false);
-                    if (!applied) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-                }
+                // The answer still to come belongs below the file, not in a placeholder above it.
+                const placeholder = message.request && thinking.take(chat, message.request);
+                if (placeholder) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                 // By path, not as a stream: a retry has to read the file again.
                 await delivery.sendDocument(chat, new InputFile(message.localPath, message.name), {
                     caption: fits ? caption : undefined,
