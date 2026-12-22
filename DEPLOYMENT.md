@@ -88,8 +88,7 @@ deployed.
 If the commit changes `sandbox/Dockerfile`, also follow [Sandbox](#sandbox). If
 it adds environment variables, follow [Secrets and models](#secrets-and-models).
 
-If a run was interrupted, the bot may say "That run crashed" with
-`Harness is closed` in the log. Interrupted runs resume after the restart.
+Interrupted runs resume after the restart.
 
 ## Roll back
 

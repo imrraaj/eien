@@ -137,6 +137,9 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     /** Unsettled submissions per chat; the chat goes idle when this reaches zero. */
     const inFlight = new Map<string, number>();
 
+    /** Set while shutting down: runs cut short here resume in the next process, so they did not fail. */
+    let closing = false;
+
     /** Send and log a failed delivery; for messages nobody can act on beyond that. */
     async function send(to: Address, message: OutboundMessage): Promise<void> {
         const sent = await outbox.send(to, message);
@@ -273,6 +276,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             const failure = failureText(await settled);
             if (failure) await send(to, { kind: "text", text: failure });
         } catch (error) {
+            if (closing) return;
             log.error("run crashed", { to, error });
             await send(to, { kind: "text", text: "That run crashed. Check the logs." });
         } finally {
@@ -280,7 +284,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             if (left > 0) inFlight.set(key, left);
             else {
                 inFlight.delete(key);
-                await send(to, { kind: "status", status: "idle" });
+                if (!closing) await send(to, { kind: "status", status: "idle" });
             }
         }
     }
@@ -402,6 +406,9 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             return async () => void (await watch.stop());
         },
 
-        close: () => harness.close(CHORD),
+        close() {
+            closing = true;
+            return harness.close(CHORD);
+        },
     };
 }

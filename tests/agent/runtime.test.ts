@@ -20,6 +20,7 @@ function fakeModelServer() {
             const body = (await request.json()) as (typeof requests)[number];
             requests.push(body);
             const last = [...body.messages].reverse().find((message) => message.role === "user");
+            if (JSON.stringify(last?.content).includes("slow question")) await Bun.sleep(200);
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
             const chunk = (delta: object, finish: string | null) =>
                 `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -168,6 +169,21 @@ describe("agent runtime", () => {
         await out.until((message) => message.kind === "text" && message.text === "echo: stranded");
         await second.close();
         expect(out.sent.filter(([, message]) => message.kind === "text")).toHaveLength(1);
+    });
+
+    test("closing mid-run says nothing, and the next process finishes the run", async () => {
+        const path = join(dir, "interrupted.sqlite");
+        const before = recordingOutbox();
+        const first = await open(before.outbox, undefined, path);
+        await first.prompt(chat, "slow question", "slow-1");
+        await first.close();
+        await Bun.sleep(20);
+        expect(before.sent.map(([, message]) => message)).toEqual([{ kind: "status", status: "working" }]);
+
+        const after = recordingOutbox();
+        const second = await open(after.outbox, undefined, path);
+        await after.until((message) => message.kind === "text" && message.text === "echo: slow question");
+        await second.close();
     });
 
     test("a repeated request id is admitted once", async () => {
