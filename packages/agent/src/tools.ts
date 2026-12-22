@@ -24,12 +24,15 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
         description:
             "Run a bash command inside the agent sandbox (not on the host). The working directory is the workspace root.",
         parameters: obj({ command: str(), timeoutSec: opt(num()) }),
-        execute: async (args) => {
+        execute: async (args, _api, context) => {
             const seconds = Math.min(
                 MAX_COMMAND_SECONDS,
                 Math.max(1, Math.trunc(args.timeoutSec ?? DEFAULT_COMMAND_SECONDS)),
             );
-            const run = await sandbox.exec(args.command, { timeoutMs: seconds * 1_000 });
+            const run = await sandbox.exec(args.command, {
+                timeoutMs: seconds * 1_000,
+                signal: context.abortSignal,
+            });
             const suffix = run.timedOut ? `\n(command timed out after ${seconds}s)` : "";
             // A non-zero exit is information for the model, not a tool failure in our sense.
             return toolResult(

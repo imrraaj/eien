@@ -14,6 +14,10 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const EXEC_GRACE_MS = 15_000;
 const DOCKER_TIMEOUT_MS = 20_000;
 const START_TIMEOUT_MS = 120_000;
+/** `timeout --kill-after` is done within 5 seconds of being told to stop; after this the CLI is killed too. */
+const ABORT_GRACE_MS = 8_000;
+/** Marks the processes of one exec, so that exactly those can be stopped. */
+const EXEC_ID = "EIEN_EXEC";
 
 /** `docker exec` argv for one fresh `bash -lc` inside the long-lived container. Exported for tests. */
 export function dockerExecArgs(
@@ -22,10 +26,12 @@ export function dockerExecArgs(
     cwd: string,
     timeoutSec: number,
     stdin: boolean,
+    id?: string,
 ): string[] {
     return [
         "exec",
         ...(stdin ? ["-i"] : []),
+        ...(id === undefined ? [] : ["-e", `${EXEC_ID}=${id}`]),
         "-w",
         cwd,
         name,
@@ -37,6 +43,26 @@ export function dockerExecArgs(
         "-lc",
         command,
     ];
+}
+
+/**
+ * `docker exec` argv that stops a running exec. Killing the Docker CLI leaves the command running in
+ * the container, so signal its `timeout`, which passes it on to the whole command. The exec may only
+ * just be starting: look for a few seconds.
+ */
+export function dockerStopExecArgs(name: string, id: string): string[] {
+    const script = `for attempt in 1 2 3 4 5 6; do
+    found=
+    for process in /proc/[0-9]*; do
+        [ "$(cat "$process/comm" 2>/dev/null)" = timeout ] || continue
+        tr '\\0' '\\n' 2>/dev/null <"$process/environ" | grep -qxF '${EXEC_ID}=${id}' || continue
+        kill -TERM "\${process#/proc/}" && found=1
+    done
+    [ -z "$found" ] || exit 0
+    sleep 0.5
+done
+exit 1`;
+    return ["exec", name, "bash", "-c", script];
 }
 
 /** `docker run` argv for a small persistent Linux container. Exported for tests. */
@@ -160,17 +186,27 @@ export class DockerSandbox implements Sandbox {
         retry: boolean,
     ): Promise<ExecResult> {
         await this.ensure();
+        options.signal?.throwIfAborted();
         const startedAt = Date.now();
+        const id = randomUUID();
+        const giveUp = new AbortController();
+        const onAbort = () => {
+            setTimeout(() => giveUp.abort(), ABORT_GRACE_MS).unref();
+            void runProcess("docker", dockerStopExecArgs(this.name, id), { timeoutMs: ABORT_GRACE_MS }).catch(
+                () => undefined,
+            );
+        };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
         const run = await runProcess(
             "docker",
-            dockerExecArgs(this.name, command, options.cwd ?? this.root, timeoutSec, options.stdin !== undefined),
+            dockerExecArgs(this.name, command, options.cwd ?? this.root, timeoutSec, options.stdin !== undefined, id),
             {
                 timeoutMs: timeoutSec * 1_000 + EXEC_GRACE_MS,
-                signal: options.signal,
+                signal: giveUp.signal,
                 stdin: options.stdin,
                 maxOutput: options.maxOutput,
             },
-        );
+        ).finally(() => options.signal?.removeEventListener("abort", onAbort));
 
         // A container removed or stopped out-of-band is safe to replace: the
         // command did not run.
