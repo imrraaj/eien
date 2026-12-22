@@ -100,6 +100,12 @@ describe("model config", () => {
         expect((await readFile(path, "utf8")).includes("local/gpt-5.1")).toBe(true);
     });
 
+    test("a damaged selection file counts as no selection", async () => {
+        const path = join(dir, "damaged.json");
+        await writeFile(path, '{"selected": "loc');
+        expect(loadSelectionFile(path)).toBeUndefined();
+    });
+
     test("builds a registry and restores the saved model", async () => {
         const path = join(dir, "models.json");
         await writeFile(

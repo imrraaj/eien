@@ -1,4 +1,5 @@
 import { errorText, type Env } from "@eien/core";
+import { Result } from "better-result";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -107,8 +108,8 @@ export function loadModelsFile(path: string): ModelsFile | undefined {
 
 /** Read the persisted `/setmodel` choice; undefined when missing or unreadable. */
 export function loadSelectionFile(path: string): string | undefined {
-    const raw = readJson(path);
-    if (raw === undefined) return undefined;
+    // Only a remembered preference: a damaged file falls back to the default instead of stopping startup.
+    const raw = Result.try(() => readJson(path)).unwrapOr(undefined);
     const parsed = selectionFileSchema.safeParse(raw);
     return parsed.success ? parsed.data.selected : undefined;
 }
