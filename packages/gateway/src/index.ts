@@ -6,30 +6,18 @@ import {
     loadSoul,
     operatingManual,
 } from "@eien/agent";
-import {
-    createLogger,
-    loadEnv,
-    type ConversationFeed,
-    type Env,
-    type InboundEvent,
-    type InputService,
-    type OutputService,
-} from "@eien/core";
+import { createLogger, loadEnv, type Env, type InboundEvent, type InputService, type OutputService } from "@eien/core";
 import { createLlm, type ModelSelection } from "@eien/llm";
 import { createSandbox, type SandboxConfig } from "@eien/sandbox";
 import { createTelegramService } from "@eien/telegram";
-import { createWebService } from "@eien/web";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createOutbox } from "./outbox.ts";
 
 const MAX_INPUT_CHARS = 8_000;
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 /** The inbound event a reply belongs to. */
 type Source = Pick<InboundEvent, "from" | "id">;
-
-const WEB_APP_DIR = fileURLToPath(new URL("../../../apps/web/dist", import.meta.url));
 
 const HELP = [
     "Send me a task; I work in the sandbox with bash, read, write, and edit.",
@@ -62,10 +50,8 @@ function sandboxConfig(env: Env): SandboxConfig {
 async function main(): Promise<void> {
     const env = loadEnv();
     const log = createLogger({ level: env.LOG_LEVEL, bindings: { service: "gateway" } });
-    if (!env.TELEGRAM_BOT_TOKEN && !env.WEB_ACCESS_TOKEN) {
-        throw new Error("Nothing to serve: set TELEGRAM_BOT_TOKEN, WEB_ACCESS_TOKEN, or both.");
-    }
-    if (env.TELEGRAM_BOT_TOKEN && env.ALLOWED_TELEGRAM_USER_IDS.length === 0) {
+    if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not set.");
+    if (env.ALLOWED_TELEGRAM_USER_IDS.length === 0) {
         throw new Error("ALLOWED_TELEGRAM_USER_IDS is empty. Set your numeric Telegram user ID to lock the bot down.");
     }
 
@@ -77,44 +63,16 @@ async function main(): Promise<void> {
     const manual = operatingManual(sandbox.name, sandbox.root);
     const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${manual}`;
 
-    // The web app reads the transcript through the runtime, which opens after services register.
-    let feed: ConversationFeed | undefined;
-    const readyFeed = (): ConversationFeed => {
-        if (!feed) throw new Error("the conversation feed was used before the runtime opened");
-        return feed;
-    };
-    const lateFeed: ConversationFeed = {
-        history: (from, options) => readyFeed().history(from, options),
-        subscribe: (from, after, listener) => readyFeed().subscribe(from, after, listener),
-    };
-
     // Services register before the runtime opens, so reattached chats get their prompt hints.
-    const services: Array<InputService & OutputService> = [];
-    if (env.TELEGRAM_BOT_TOKEN) {
-        services.push(
-            createTelegramService({
-                token: env.TELEGRAM_BOT_TOKEN,
-                allowedUsers: new Set(env.ALLOWED_TELEGRAM_USER_IDS),
-                // A deaf bot looks healthy from outside; exit so the supervisor restarts us.
-                onFatal: () => void setTimeout(() => process.exit(1), 100),
-                log,
-            }),
-        );
-    }
-    if (env.WEB_ACCESS_TOKEN) {
-        services.push(
-            createWebService({
-                token: env.WEB_ACCESS_TOKEN,
-                host: env.WEB_HOST,
-                port: env.WEB_PORT,
-                feed: lateFeed,
-                filesDir: `${env.STATE_DIR}/web-files`,
-                staticDir: WEB_APP_DIR,
-                origins: env.WEB_ORIGIN,
-                log,
-            }),
-        );
-    }
+    const services: Array<InputService & OutputService> = [
+        createTelegramService({
+            token: env.TELEGRAM_BOT_TOKEN,
+            allowedUsers: new Set(env.ALLOWED_TELEGRAM_USER_IDS),
+            // A deaf bot looks healthy from outside; exit so the supervisor restarts us.
+            onFatal: () => void setTimeout(() => process.exit(1), 100),
+            log,
+        }),
+    ];
     const outputs = createOutbox(services);
 
     const runtime = await createAgentRuntime({
@@ -130,7 +88,6 @@ async function main(): Promise<void> {
         workerManual: manual,
         log,
     });
-    feed = runtime;
 
     /** Answer one inbound event directly, without a run. */
     async function reply(event: Source, text: string): Promise<void> {

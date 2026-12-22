@@ -17,8 +17,7 @@ run that script on this server; use the steps below.
 | Docker socket fix | `/usr/local/sbin/eien-docker-access`, run before each start |
 | Sandbox           | container `agent-1`, image `eien/sandbox:nosuid`, 3 GB cap  |
 
-Telegram uses long polling. The web app listens on `127.0.0.1:8931` and is
-published by nginx; see [Web app](#web-app).
+Telegram uses long polling, so nothing listens for inbound connections.
 
 ## Rules
 
@@ -49,7 +48,7 @@ deployed.
    ```
 
 3. Copy the code. `--delete` removes files deleted from the repo; the excludes
-   protect secrets, dependencies, and the built web app. Add `-n -v` for a dry run.
+   protect secrets and dependencies. Add `-n -v` for a dry run.
 
    ```bash
    (
@@ -62,17 +61,16 @@ deployed.
      tar -xf "$TMP/src.tar" -C "$TMP/src"
      chmod 750 "$TMP/src"
      rsync -rlpt --delete --chown=eien:eien \
-       --exclude=/.env --exclude=/.env.docker --exclude=node_modules --exclude=dist \
+       --exclude=/.env --exclude=/.env.docker --exclude=node_modules \
        "$TMP/src/" contabo:/opt/eien/
    )
    ```
 
-4. Install dependencies, build the web app, and restart.
+4. Install dependencies and restart.
 
    ```bash
    ssh contabo 'cd /opt/eien &&
      runuser -u eien -- env HOME=/var/lib/eien/home bun install --frozen-lockfile &&
-     runuser -u eien -- env HOME=/var/lib/eien/home bun run web:build &&
      systemctl restart eien'
    ```
 
@@ -194,8 +192,7 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
 
    ```bash
    ssh contabo 'cd /opt/eien && runuser -u eien -- cp .env.docker.example .env.docker &&
-     runuser -u eien -- env HOME=/var/lib/eien/home bun install --frozen-lockfile &&
-          runuser -u eien -- env HOME=/var/lib/eien/home bun run web:build'
+     runuser -u eien -- env HOME=/var/lib/eien/home bun install --frozen-lockfile'
    ```
 
 3. Start Docker if needed, first checking which stopped containers it would
@@ -237,14 +234,10 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
    SANDBOX_DOCKER_IMAGE=eien/sandbox:nosuid
    SBX_NAME=agent-1
    SBX_WORKDIR=/work
-   WEB_HOST=127.0.0.1
-   WEB_PORT=8931
-   WEB_ORIGIN=https://eien.havingsomuch.fun
    PATH=/opt/eien-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
    EOS
    chown eien:eien /var/lib/eien/runtime.env
    chmod 600 /var/lib/eien/runtime.env
-   echo "WEB_ACCESS_TOKEN=$(openssl rand -hex 24)" >> /var/lib/eien/runtime.env
    cat > /etc/systemd/system/eien.service <<'EOS'
    [Unit]
    Description=eien always-on coding agent
@@ -281,31 +274,6 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
 
 The indented blocks are inside list items: copy them from rendered Markdown, or
 strip the leading spaces, or the heredoc terminators will not match.
-
-## Web app
-
-Public at <https://eien.havingsomuch.fun>. The gateway serves the frontend and API;
-nginx terminates TLS and rate-limits login. The site file is
-`/etc/nginx/sites-available/eien.havingsomuch.fun` (proxying to 8931, with WebSocket
-upgrade on `/api/events`); it is not in this repo, so back it up before rebuilding the
-server. The certificate came from `certbot certonly --nginx -d eien.havingsomuch.fun`
-and renews automatically. `WEB_*` settings, including the access token, live in
-`/var/lib/eien/runtime.env`. The default port 8787 belongs to the `ids` service.
-
-Show the access token (anyone who has it controls the agent):
-
-```bash
-ssh contabo "sed -n 's/^WEB_ACCESS_TOKEN=//p' /var/lib/eien/runtime.env"
-```
-
-Rotate it, which signs out every browser:
-
-```bash
-ssh contabo 'sed -i "s/^WEB_ACCESS_TOKEN=.*/WEB_ACCESS_TOKEN=$(openssl rand -hex 24)/" /var/lib/eien/runtime.env
-  systemctl restart eien'
-```
-
-After editing the site file: `nginx -t && systemctl reload nginx`.
 
 ## Troubleshooting
 

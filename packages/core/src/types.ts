@@ -53,7 +53,7 @@ export type InboundEvent =
 
 export type InboundSink = (event: InboundEvent) => Promise<void>;
 
-/** A source of user messages (Telegram, the web app, ...). */
+/** A source of user messages (Telegram, ...). */
 export interface InputService {
     readonly name: string;
     start(sink: InboundSink): Promise<void>;
@@ -71,8 +71,6 @@ export type OutboundMessage =
     | {
           readonly kind: "text";
           readonly text: string;
-          /** Transcript entry this answer came from; absent for notices such as a failed run. */
-          readonly entry?: number;
           /** Id of the inbound event this replies to directly, such as a command; absent for agent answers. */
           readonly request?: string;
       }

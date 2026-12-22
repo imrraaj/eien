@@ -20,13 +20,10 @@
         "paths": {
             "@eien/agent": ["./packages/agent/src/index.ts"],
             "@eien/core": ["./packages/core/src/index.ts"],
-            "@eien/core/format": ["./packages/core/src/format.ts"],
             "@eien/gateway": ["./packages/gateway/src/index.ts"],
             "@eien/llm": ["./packages/llm/src/index.ts"],
             "@eien/sandbox": ["./packages/sandbox/src/index.ts"],
-            "@eien/telegram": ["./packages/telegram/src/index.ts"],
-            "@eien/web": ["./packages/web/src/index.ts"],
-            "@eien/web/protocol": ["./packages/web/src/protocol.ts"]
+            "@eien/telegram": ["./packages/telegram/src/index.ts"]
         },
         "types": ["bun"]
     }
