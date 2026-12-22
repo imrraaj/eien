@@ -62,6 +62,14 @@ export function dockerRunArgs(name: string, image: string, root: string, network
     ];
 }
 
+/**
+ * Whether the in-container `timeout` ended the command. Its codes are not unique (137 is also
+ * an out-of-memory kill), so they only count once the time was actually up. Exported for tests.
+ */
+export function hitTimeout(exitCode: number, elapsedMs: number, timeoutSec: number): boolean {
+    return (exitCode === 124 || exitCode === 137) && elapsedMs >= timeoutSec * 1_000;
+}
+
 export function dockerCopyInArgs(name: string, localPath: string, remotePath: string): string[] {
     return ["cp", localPath, `${name}:${remotePath}`];
 }
@@ -152,6 +160,7 @@ export class DockerSandbox implements Sandbox {
         retry: boolean,
     ): Promise<ExecResult> {
         await this.ensure();
+        const startedAt = Date.now();
         const run = await runProcess(
             "docker",
             dockerExecArgs(this.name, command, options.cwd ?? this.root, timeoutSec, options.stdin !== undefined),
@@ -177,7 +186,7 @@ export class DockerSandbox implements Sandbox {
 
         return {
             ...run,
-            timedOut: run.timedOut || run.exitCode === 124 || run.exitCode === 137,
+            timedOut: run.timedOut || hitTimeout(run.exitCode, Date.now() - startedAt, timeoutSec),
         };
     }
 
