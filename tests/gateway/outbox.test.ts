@@ -22,6 +22,14 @@ describe("scrubDashes", () => {
         expect(scrubDashes("left – right")).toBe("left, right");
     });
 
+    test("leaves code alone", () => {
+        const block = "```py\nprint('a — b')\n```";
+        expect(scrubDashes(`x — y\n${block}\nx — y`)).toBe(`x, y\n${block}\nx, y`);
+        expect(scrubDashes("run `a — b` — now")).toBe("run `a — b`, now");
+        expect(scrubDashes("```\nopen — block")).toBe("```\nopen — block");
+        expect(scrubDashes("a lone ` tick — here")).toBe("a lone ` tick, here");
+    });
+
     test("keeps ranges and hyphens", () => {
         expect(scrubDashes("pages 3–5, well-known")).toBe("pages 3–5, well-known");
     });

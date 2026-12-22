@@ -1,9 +1,19 @@
 import { DeliveryFailed, type Address, type OutboundMessage, type OutputService } from "@eien/core";
 import { Result } from "better-result";
 
-/** House style for everything the bot says: no em dashes, and no spaced en dashes used as one. */
+/** Fenced blocks (closed or running to the end) and inline code. */
+const CODE = /^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*$|(?![\s\S]))|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)/gm;
+
+/** House style for everything the bot says: no em dashes, and no spaced en dashes used as one. Code is left alone. */
 export function scrubDashes(text: string): string {
-    return text.replace(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
+    const scrub = (prose: string) => prose.replace(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
+    let scrubbed = "";
+    let end = 0;
+    for (const code of text.matchAll(CODE)) {
+        scrubbed += scrub(text.slice(end, code.index)) + code[0];
+        end = code.index + code[0].length;
+    }
+    return scrubbed + scrub(text.slice(end));
 }
 
 function styled(message: OutboundMessage): OutboundMessage {
