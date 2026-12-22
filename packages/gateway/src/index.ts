@@ -14,7 +14,8 @@ import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
 
-const MAX_INPUT_CHARS = 8_000;
+/** Room for a long paste, which Telegram delivers in parts of 4096. */
+const MAX_INPUT_CHARS = 32_000;
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 /** The inbound event a reply belongs to. */
 type Source = Pick<InboundEvent, "from" | "id">;

@@ -159,6 +159,13 @@ instead of posting it.
 does not notify for edits, so an answer that took over 15 seconds is sent as a
 new message instead and the placeholder is removed.
 
+**Long pastes.** Telegram splits a text over 4096 characters into several
+messages. The bot waits a second for the rest and treats them as one request, up
+to 32,000 characters.
+
+**Forwards.** A forwarded message reaches the agent marked with its author, as
+material rather than instructions.
+
 **Steering.** While a run is working, replying to one of the bot's messages
 folds the new message into that run — its placeholder becomes "Folded into the
 current reply." Any other message is queued as a separate request: its placeholder

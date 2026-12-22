@@ -35,6 +35,10 @@ const SLOW_RUN_MS = 60_000;
 const NOTIFY_AFTER_MS = 15_000;
 /** How long an album must be quiet before it counts as complete. */
 const ALBUM_WAIT_MS = 1_000;
+/** Telegram apps cut a longer text into several messages, usually at a line break before the 4096 limit. */
+const SPLIT_TEXT_CHARS = 3_000;
+/** How long to wait for the rest of a text that was cut. */
+const SPLIT_WAIT_MS = 1_000;
 const TYPING_REFRESH_MS = 4_500;
 /** Requests whose message is remembered; far more than can be waiting for an answer. */
 const MAX_SOURCES = 1_000;
@@ -336,6 +340,46 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         return gate.respond ? gate.text.trim() : undefined;
     }
 
+    /** Texts that look cut off, waiting for their next part; keyed by chat and sender. */
+    const splits = new Map<string, { ctx: Context; parts: string[]; timer: ReturnType<typeof setTimeout> }>();
+    const splitKey = (ctx: Context) => `${ctx.chat?.id}:${ctx.from?.id}`;
+
+    async function finishSplit(key: string): Promise<void> {
+        const split = splits.get(key);
+        if (!split) return;
+        clearTimeout(split.timer);
+        splits.delete(key);
+        const { ctx, parts } = split;
+        const id = `telegram:${ctx.update.update_id}`;
+        const text = parts.join("\n");
+        await emit(ctx, { kind: "message", from: addressOf(ctx), id, text, attachments: [], author: groupAuthor(ctx) });
+    }
+
+    function awaitRest(ctx: Context, parts: string[]): void {
+        const key = splitKey(ctx);
+        const timer = setTimeout(
+            () =>
+                void finishSplit(key).catch((error: unknown) => log.error("could not receive a long text", { error })),
+            SPLIT_WAIT_MS,
+        );
+        splits.set(key, { ctx: splits.get(key)?.ctx ?? ctx, parts, timer });
+    }
+
+    bot.on("message", async (ctx, next) => {
+        const split = splits.get(splitKey(ctx));
+        if (!split) return next();
+        const { text, forward_origin, reply_to_message } = ctx.message;
+        const continues = text !== undefined && !text.startsWith("/") && !forward_origin && !reply_to_message;
+        if (!continues) {
+            // Something else: the text was complete, and it came first.
+            await finishSplit(splitKey(ctx));
+            return next();
+        }
+        clearTimeout(split.timer);
+        awaitRest(ctx, [...split.parts, text]);
+        if (text.length < SPLIT_TEXT_CHARS) await finishSplit(splitKey(ctx));
+    });
+
     bot.on("message:text", async (ctx) => {
         const text = addressedText(ctx, ctx.message.text, ctx.message.entities);
         if (text === undefined) return;
@@ -347,6 +391,10 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         const id = `telegram:${ctx.update.update_id}`;
 
         if (!isCommand) {
+            if (ctx.message.text.length >= SPLIT_TEXT_CHARS && !ctx.message.forward_origin) {
+                awaitRest(ctx, [text]);
+                return;
+            }
             await emit(ctx, { kind: "message", from, id, text, attachments: [], author: groupAuthor(ctx) });
             return;
         }
@@ -533,6 +581,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         },
 
         async stop() {
+            await Promise.all([...splits.keys()].map(finishSplit));
             await Promise.all([...albums.keys()].map(finishAlbum));
             for (const chat of [...working.keys()]) stopWorking(chat);
             await bot.stop();

@@ -130,6 +130,25 @@ describe("telegram service", () => {
         ]);
     });
 
+    test("joins a long text that Telegram split, and leaves the next message alone", async () => {
+        const { telegram, events } = await start();
+        const [first, second] = ["a".repeat(4_096), "b".repeat(3_500)];
+        for (const text of [first, second, "end", "separate"]) telegram.push({ text });
+        await until(() => events.length === 2);
+        const texts = events.map((event) => event.kind === "message" && event.text);
+        expect(texts).toEqual([`${first}\n${second}\nend`, "separate"]);
+
+        // A command is never part of the text before it, and must not overtake it.
+        telegram.push({ text: first });
+        telegram.push({ text: "/status" });
+        await until(() => events.length === 4);
+        expect(events.slice(2).map((event) => event.kind)).toEqual(["message", "command"]);
+
+        telegram.push({ text: first });
+        await until(() => events.length === 5);
+        expect(events[4]).toMatchObject({ kind: "message", text: first });
+    });
+
     test("reports polling that stops for good", async () => {
         const fatal: unknown[] = [];
         const { telegram } = await start({ onFatal: (error) => fatal.push(error) });

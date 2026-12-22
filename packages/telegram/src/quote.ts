@@ -23,7 +23,7 @@ export interface QuotedMessage {
 /** Long quotes are cut: the instruction matters more than the full source. */
 export const QUOTE_LIMIT = 3_000;
 
-/** Keep quotes inside Telegram's 4096-char input plus the gateway's 8000-char total. */
+/** Quotes are context, so they may not crowd out the message itself. */
 export const MAX_QUOTE_CONTEXT = 3_500;
 
 /** A rendered quote plus the files read alongside it. */
