@@ -2,15 +2,20 @@ import type { StoredFile } from "@eien/web/protocol";
 import { useEffect, useState } from "react";
 import { api, fileUrl } from "../api.ts";
 
-export function FilesPanel({ onClose }: { onClose: () => void }) {
+/** `sent` counts the files that arrived in this session; a change reloads the list. */
+export function FilesPanel({ onClose, sent }: { onClose: () => void; sent: number }) {
     const [files, setFiles] = useState<StoredFile[]>();
 
     useEffect(() => {
-        void api.files().then(setFiles, () => setFiles([]));
         const escape = (event: KeyboardEvent) => event.key === "Escape" && onClose();
         window.addEventListener("keydown", escape);
         return () => window.removeEventListener("keydown", escape);
     }, [onClose]);
+
+    // Load again whenever the agent sends another file.
+    useEffect(() => {
+        void api.files().then(setFiles, () => setFiles((current) => current ?? []));
+    }, [sent]);
 
     return (
         <aside className="files-panel" aria-label="Files from the agent">

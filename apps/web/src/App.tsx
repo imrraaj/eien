@@ -26,6 +26,8 @@ function Chat({ onSignedOut }: { onSignedOut: () => void }) {
     const conversation = useConversation(onSignedOut);
     const [theme, toggleTheme] = useTheme();
     const [filesOpen, setFilesOpen] = useState(false);
+    const closeFiles = useCallback(() => setFilesOpen(false), []);
+    const filesSent = conversation.rows.filter((row) => row.kind === "file").length;
     const scroller = useRef<HTMLDivElement>(null);
     const pinned = useRef(true);
 
@@ -110,7 +112,7 @@ function Chat({ onSignedOut }: { onSignedOut: () => void }) {
                 <Composer onSend={conversation.send} busy={conversation.live.busy} />
             </footer>
 
-            {filesOpen && <FilesPanel onClose={() => setFilesOpen(false)} />}
+            {filesOpen && <FilesPanel onClose={closeFiles} sent={filesSent} />}
         </div>
     );
 }
