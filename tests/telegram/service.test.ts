@@ -94,4 +94,12 @@ describe("telegram service", () => {
         await until(() => events.length === 1);
         expect(events[0]).toMatchObject({ kind: "message", text });
     });
+
+    test("reports polling that stops for good", async () => {
+        const fatal: unknown[] = [];
+        const { telegram } = await start({ onFatal: (error) => fatal.push(error) });
+        telegram.breakPolling();
+        await until(() => fatal.length === 1);
+        expect(String(fatal[0])).toContain("Conflict");
+    });
 });

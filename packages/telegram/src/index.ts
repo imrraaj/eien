@@ -52,6 +52,8 @@ export interface TelegramOptions {
     allowedUsers: ReadonlySet<string>;
     /** Free-text names that address the bot in groups. Defaults to "eien" and "eienbot". */
     botNames?: readonly string[];
+    /** Polling stopped for good after a successful start: the token was revoked or another instance took over. */
+    onFatal?: (error: unknown) => void;
     /** Bot API server; defaults to Telegram's own. */
     apiRoot?: string;
     log: Logger;
@@ -425,6 +427,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
         start(next) {
             sink = next;
+            let online = false;
             return new Promise((resolve, reject) => {
                 polling = bot.start({
                     allowed_updates: ["message", "callback_query"],
@@ -435,10 +438,15 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                                 "group privacy is on: the bot only sees commands, mentions, and replies to its own messages",
                             );
                         }
+                        online = true;
                         resolve();
                     },
                 });
-                polling.catch(reject);
+                polling.catch((error: unknown) => {
+                    if (!online) return reject(error);
+                    log.error("telegram polling stopped", { error });
+                    options.onFatal?.(error);
+                });
             });
         },
 

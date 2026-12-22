@@ -91,6 +91,8 @@ async function main(): Promise<void> {
             createTelegramService({
                 token: env.TELEGRAM_BOT_TOKEN,
                 allowedUsers: new Set(env.ALLOWED_TELEGRAM_USER_IDS),
+                // A deaf bot looks healthy from outside; exit so the supervisor restarts us.
+                onFatal: () => void setTimeout(() => process.exit(1), 100),
                 log,
             }),
         );
