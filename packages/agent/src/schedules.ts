@@ -29,6 +29,11 @@ export const Schedules = defineDoc<{ items: Record<string, ScheduleEntry> }>({
     initial: () => ({ items: {} }),
 });
 
+/** The first repeat of `due` that is still ahead of `now`, on the schedule's own rhythm. */
+export function nextOccurrence(due: number, everyMs: number, now: number): number {
+    return due + everyMs * Math.max(1, Math.floor((now - due) / everyMs) + 1);
+}
+
 /**
  * Durable reminder: sleep, put the prompt back into the conversation, and, for a
  * repeating schedule, sleep again. Cancelling only deletes the doc entry: a task
@@ -62,7 +67,7 @@ export const Schedule = defineTask<ScheduleInput, ScheduleState, null>({
             }
 
             // Skip repeats missed while the process was down instead of firing them all.
-            const next = Math.max(runtime.now(), due + (everyMs ?? 0));
+            const next = everyMs === undefined ? due : nextOccurrence(due, everyMs, runtime.now());
             await runtime.commit(async (tx) => {
                 const doc = await tx.doc(Schedules, runtime.conversationId);
                 const current = doc.items[name];
@@ -114,7 +119,7 @@ export function planSchedule(
     const reject = (message: string) => Result.err(new ScheduleRejected({ message }));
     const { name, prompt } = request;
 
-    if (prompt === undefined) return reject("add needs a prompt.");
+    if (!prompt?.trim()) return reject("add needs a prompt.");
     const delayMs = parseDelay(request.delay ?? "");
     if (delayMs === undefined) return reject(`invalid delay "${request.delay ?? ""}"; use e.g. 30s, 2m, 1h`);
     if (delayMs > MAX_DELAY_MS) return reject("delay is too long (max 30 days)");
