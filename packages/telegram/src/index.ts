@@ -18,7 +18,7 @@ import { createReadStream } from "node:fs";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
 import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markdown.ts";
-import { groupGate, type GroupGateInput } from "./mentions.ts";
+import { groupGate, withoutPhrase, type GroupGateInput } from "./mentions.ts";
 import { messageLinks, readLinkedMessage } from "./links.ts";
 import { Placeholders } from "./placeholders.ts";
 import { composeInbound, fitContext, quoteBlock, type InboundContext } from "./quote.ts";
@@ -52,6 +52,8 @@ export interface TelegramOptions {
     allowedUsers: ReadonlySet<string>;
     /** Free-text names that address the bot in groups. Defaults to "eien" and "eienbot". */
     botNames?: readonly string[];
+    /** Bot API server; defaults to Telegram's own. */
+    apiRoot?: string;
     log: Logger;
 }
 
@@ -74,8 +76,10 @@ async function sendChunks(api: Api, chat: string, text: string, replyTo: number 
 }
 
 export function createTelegramService(options: TelegramOptions): TelegramService {
-    const { token, allowedUsers, botNames, log } = options;
-    const bot = new Bot(token);
+    const { token, allowedUsers, botNames, log, apiRoot = "https://api.telegram.org" } = options;
+    const bot = new Bot(token, { client: { apiRoot } });
+    /** Where the Bot API serves this bot's files; contains the token. */
+    const fileRoot = `${apiRoot}/file/bot${token}`;
     /** The newest message each chat sent us, quoted by the next answer. */
     const replyTargets = new Map<string, number>();
     /** "Thinking…" placeholders waiting to be edited into an answer. */
@@ -185,7 +189,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         // A reply to the bot's own message is already in its context; only quote other people.
         const replied = ctx.message?.reply_to_message;
         if (replied && replied.from?.id !== ctx.me.id) {
-            const downloaded = await downloadAttachment(bot.api, replied, token);
+            const downloaded = await downloadAttachment(bot.api, replied, fileRoot);
             if (downloaded.isOk() && downloaded.value) attachments.push(downloaded.value);
             const note = downloaded.isErr() ? `\n[attachment could not be read: ${downloaded.error.message}]` : "";
             blocks.push(
@@ -200,8 +204,8 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
         let instruction = text;
         for (const link of messageLinks(text).slice(0, MAX_LINKS)) {
-            instruction = instruction.replace(link.raw, " ");
-            const read = await readLinkedMessage(bot.api, link, chat, token, ctx.message?.message_thread_id);
+            instruction = withoutPhrase(instruction, link.raw);
+            const read = await readLinkedMessage(bot.api, link, chat, fileRoot, ctx.message?.message_thread_id);
             if (read.isErr()) {
                 blocks.push(`[linked message ${link.raw} could not be read: ${read.error.message}]`);
                 continue;
@@ -220,8 +224,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             );
         }
 
-        instruction = instruction.replace(/[ \t]{2,}/g, " ").trim();
-        return { text: fitContext(blocks, instruction), attachments };
+        return { text: fitContext(blocks, instruction.trim()), attachments };
     }
 
     async function emit(ctx: Context, event: InboundEvent): Promise<void> {
@@ -307,7 +310,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             const text = addressedText(ctx, ctx.message.caption ?? "", ctx.message.caption_entities);
             if (text === undefined) return;
 
-            const downloaded = await downloadAttachment(bot.api, ctx.message, token);
+            const downloaded = await downloadAttachment(bot.api, ctx.message, fileRoot);
             if (downloaded.isErr()) {
                 await ctx
                     .reply(`Could not receive that file: ${downloaded.error.message.slice(0, 500)}`)

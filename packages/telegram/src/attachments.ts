@@ -86,11 +86,11 @@ export function messageText(message: Message): string {
     return message.text ?? message.caption ?? "";
 }
 
-/** Download the message's attachment to a host temp file. `undefined` when it has none. */
+/** Download the message's attachment from `fileRoot` to a host temp file. `undefined` when it has none. */
 export function downloadAttachment(
     api: Api,
     message: Message,
-    token: string,
+    fileRoot: string,
 ): Promise<Result<Attachment | undefined, DownloadFailed>> {
     return Result.gen(async function* () {
         const ref = fileRef(message);
@@ -108,7 +108,7 @@ export function downloadAttachment(
 
         const response = yield* Result.await(
             Result.tryPromise({
-                try: () => fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`),
+                try: () => fetch(`${fileRoot}/${file.file_path}`),
                 catch: fail("download failed"),
             }),
         );

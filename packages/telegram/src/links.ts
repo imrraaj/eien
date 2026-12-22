@@ -76,7 +76,7 @@ export async function readLinkedMessage(
     api: Api,
     link: MessageLink,
     into: string,
-    token: string,
+    fileRoot: string,
     threadId: number | undefined,
 ): Promise<Result<LinkedMessage, LinkReadFailed>> {
     const forwarded = await Result.tryPromise({
@@ -97,7 +97,7 @@ export async function readLinkedMessage(
     // The copy is only a delivery vehicle; the text goes into the prompt instead.
     void api.deleteMessage(into, message.message_id).catch(() => undefined);
 
-    const downloaded = await downloadAttachment(api, message, token);
+    const downloaded = await downloadAttachment(api, message, fileRoot);
     const attachments = downloaded.isOk() && downloaded.value ? [downloaded.value] : [];
     const note = downloaded.isErr() ? `\n[attachment could not be read: ${downloaded.error.message}]` : "";
 

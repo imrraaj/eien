@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createLogger, type InboundEvent } from "../../packages/core/src/index.ts";
+import { createTelegramService, type TelegramOptions } from "../../packages/telegram/src/index.ts";
+
+type Call = { method: string; body: Record<string, unknown> };
+
+/** Enough of the Bot API to drive the service: queued updates in, recorded calls out. */
+function fakeTelegram() {
+    const calls: Call[] = [];
+    const updates: object[] = [];
+    let nextId = 100;
+    let conflict = false;
+    const ok = (result: unknown) => Response.json({ ok: true, result });
+    const server = Bun.serve({
+        port: 0,
+        async fetch(request) {
+            const path = new URL(request.url).pathname;
+            if (path.startsWith("/file/")) return new Response("bytes");
+            const method = path.split("/").at(-1)!;
+            if (method === "getMe")
+                return ok({
+                    id: 1,
+                    is_bot: true,
+                    first_name: "eien",
+                    username: "eienbot",
+                    can_read_all_group_messages: true,
+                });
+            if (method === "getUpdates") {
+                if (conflict)
+                    return Response.json({ ok: false, error_code: 409, description: "Conflict" }, { status: 409 });
+                if (updates.length === 0) await Bun.sleep(5);
+                return ok(updates.splice(0));
+            }
+            const body = request.headers.get("content-type")?.includes("json")
+                ? ((await request.json()) as Record<string, unknown>)
+                : Object.fromEntries(await request.formData());
+            calls.push({ method, body });
+            if (method === "getFile") return ok({ file_id: body.file_id, file_path: `f/${body.file_id}` });
+            if (method === "sendMessage" || method === "sendDocument")
+                return ok({ message_id: nextId++, date: 0, chat: { id: 7, type: "private" } });
+            return ok(true);
+        },
+    });
+    let updateId = 0;
+    return {
+        calls,
+        root: `http://localhost:${server.port}`,
+        push(message: object, chat: object = { id: 7, type: "private" }) {
+            updateId += 1;
+            const from = { id: 42, is_bot: false, first_name: "Ada" };
+            updates.push({ update_id: updateId, message: { message_id: updateId, date: 0, chat, from, ...message } });
+        },
+        breakPolling: () => void (conflict = true),
+        stop: () => server.stop(true),
+    };
+}
+
+async function until(condition: () => boolean): Promise<void> {
+    const deadline = Date.now() + 4_000;
+    while (!condition()) {
+        if (Date.now() > deadline) throw new Error("timed out");
+        await Bun.sleep(5);
+    }
+}
+
+describe("telegram service", () => {
+    const cleanups: Array<() => unknown> = [];
+    afterEach(async () => {
+        for (const cleanup of cleanups.splice(0)) await cleanup();
+    });
+
+    async function start(options: Partial<TelegramOptions> = {}) {
+        const telegram = fakeTelegram();
+        const events: InboundEvent[] = [];
+        const service = createTelegramService({
+            token: "1:x",
+            allowedUsers: new Set(["42"]),
+            apiRoot: telegram.root,
+            log: createLogger({ sink: () => undefined }),
+            ...options,
+        });
+        await service.start(async (event) => void events.push(event));
+        cleanups.push(
+            () => service.stop(),
+            () => telegram.stop(),
+        );
+        return { telegram, events, service };
+    }
+
+    test("keeps the line breaks and indentation of a message", async () => {
+        const { telegram, events } = await start();
+        const text = "fix this:\ndef f():\n    return  1";
+        telegram.push({ text });
+        await until(() => events.length === 1);
+        expect(events[0]).toMatchObject({ kind: "message", text });
+    });
+});

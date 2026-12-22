@@ -48,16 +48,40 @@ function messageNamesBot(text: string, names: readonly string[] = DEFAULT_BOT_NA
     return namePattern(names, "i").test(text);
 }
 
-/** Remove the first `eien`/`eienbot` used to address the bot, keeping later occurrences of the word. */
-function stripBotName(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): string {
-    const stripped = text.replace(namePattern(names, "i"), " ");
-    return stripped === text ? text : stripped.replace(/\s+/g, " ").trim();
+/** Remove one occurrence of `phrase` with the spaces around it, leaving line breaks and indentation alone. */
+export function withoutPhrase(text: string, phrase: string | RegExp, flags = ""): string {
+    const source = typeof phrase === "string" ? escapeRegExp(phrase) : phrase.source;
+    return text.replace(new RegExp(`[ \\t]*(?:${source})[ \\t]*`, `${flags}u`), (match, offset: number) => {
+        const before = text[offset - 1];
+        const after = text[offset + match.length];
+        // A space is only needed between two words, not at the edge of a line.
+        return before === undefined || before === "\n" || after === undefined || after === "\n" ? "" : " ";
+    });
+}
+
+/**
+ * Remove the first `eien`/`eienbot` used to address the bot, keeping later occurrences of the
+ * word. With `leadingOnly`, a name in the middle of a sentence is part of it and stays.
+ */
+function stripBotName(text: string, names: readonly string[], leadingOnly: boolean): string {
+    const name = namePattern(names, "i");
+    const found = name.exec(text);
+    if (!found || (leadingOnly && text.slice(0, found.index).trim() !== "")) return text;
+    return withoutPhrase(text, name, "i").trim();
 }
 
 /** Remove every `@botusername` occurrence from the message. */
 export function stripMention(text: string, botUsername: string): string {
-    const mention = new RegExp(`@${escapeRegExp(botUsername)}\\b`, "gi");
-    return text.replace(mention, " ").replace(/\s+/g, " ").trim();
+    const mention = new RegExp(`@${escapeRegExp(botUsername)}\\b`, "u");
+    let stripped = text;
+    for (
+        let next = withoutPhrase(stripped, mention, "i");
+        next !== stripped;
+        next = withoutPhrase(stripped, mention, "i")
+    ) {
+        stripped = next;
+    }
+    return stripped.trim();
 }
 
 /**
@@ -104,7 +128,8 @@ export function groupGate(input: GroupGateInput): GroupGateResult {
     const names = [input.botUsername, ...(input.botNames ?? DEFAULT_BOT_NAMES)];
 
     if (!input.isGroup) {
-        return { respond: true, text: stripBotName(input.text, names) };
+        const isCommand = input.text.startsWith("/");
+        return { respond: true, text: isCommand ? input.text : stripBotName(input.text, names, true) };
     }
 
     const addressed =
@@ -114,8 +139,8 @@ export function groupGate(input: GroupGateInput): GroupGateResult {
         commandTargetsBot(input.text, input.botUsername) ||
         bareCommand(input.text);
 
-    return {
-        respond: addressed,
-        text: addressed ? stripBotName(stripMention(input.text, input.botUsername), names) : input.text,
-    };
+    if (!addressed) return { respond: false, text: input.text };
+    const text = stripMention(input.text, input.botUsername);
+    // A command's arguments may contain the name, as in `/setmodel eien/some-model`.
+    return { respond: true, text: text.startsWith("/") ? text : stripBotName(text, names, false) };
 }

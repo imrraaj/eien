@@ -105,6 +105,25 @@ describe("groupGate", () => {
         });
     });
 
+    test("keeps a name that is part of the sentence in private chats", () => {
+        const text = "what does eien mean?";
+        expect(groupGate({ ...base, isGroup: false, text }).text).toBe(text);
+    });
+
+    test("keeps line breaks and indentation", () => {
+        const code = "def f():\n    return  1";
+        expect(groupGate({ ...base, isGroup: true, text: `@eienbot fix:\n${code}` }).text).toBe(`fix:\n${code}`);
+        expect(groupGate({ ...base, isGroup: true, text: `fix this eien\n${code}` }).text).toBe(`fix this\n${code}`);
+        expect(groupGate({ ...base, isGroup: true, text: `eien\n${code}` }).text).toBe(code);
+    });
+
+    test("leaves command arguments alone", () => {
+        for (const isGroup of [true, false]) {
+            const text = "/setmodel eien/gpt";
+            expect(groupGate({ ...base, isGroup, text }).text).toBe(text);
+        }
+    });
+
     test("accepts custom bot names", () => {
         expect(groupGate({ ...base, isGroup: true, text: "helper ping", botNames: ["helper"] })).toEqual({
             respond: true,
