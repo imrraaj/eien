@@ -136,7 +136,8 @@ export function createWebService(options: WebServiceOptions): WebService {
                 size: file.size,
             });
         }
-        await sink?.({ kind: "message", from, id: eventId, text, attachments });
+        // One person, one thread: a message sent during a run is about that run, as the composer says.
+        await sink?.({ kind: "message", from, id: eventId, text, attachments, replyToBot: true });
         return empty(202);
     }
 

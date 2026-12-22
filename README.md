@@ -205,6 +205,7 @@ open `http://127.0.0.1:8787`.
 "main" }` address, so the web app has its own transcript and context. It
   shares the sandbox, memory file, model selection, and schedules with Telegram;
   answers go back to the channel that asked.
+- **Steering.** A message sent while a run is working is folded into that run.
 - **Live view.** The transcript shows every tool call with its output, the
   answer as it is written, and running tools as they stream. It reads the
   conversation through `ConversationFeed` in `@eien/core`, keyed by the same

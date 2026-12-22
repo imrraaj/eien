@@ -108,7 +108,11 @@ describe("web service", () => {
 
         const message = inbound.at(-1)!;
         if (message.kind !== "message") throw new Error("expected a message");
-        expect(message).toMatchObject({ from: { service: "web", chat: "main" }, id: "web:client-message-1" });
+        expect(message).toMatchObject({
+            from: { service: "web", chat: "main" },
+            id: "web:client-message-1",
+            replyToBot: true,
+        });
         expect(message.attachments[0]).toMatchObject({ name: "notes.txt", mime: "text/plain", size: 5 });
         expect(await readFile(message.attachments[0]!.localPath, "utf8")).toBe("hello");
 
