@@ -31,4 +31,17 @@ describe("runProcess", () => {
             process.off("uncaughtException", onError);
         }
     });
+
+    test("keeps the end of very long output", async () => {
+        const run = await runProcess("bash", ["-c", "echo FIRST; seq 1 600000; echo LAST"]);
+        expect(run.truncated).toBe(true);
+        expect(run.output.startsWith("FIRST\n")).toBe(true);
+        expect(run.output.endsWith("600000\nLAST\n")).toBe(true);
+    });
+
+    test("returns output within the budget unchanged", async () => {
+        const run = await runProcess("bash", ["-c", "seq 1 120000"], { maxOutput: 1_000_000 });
+        expect(run.truncated).toBe(false);
+        expect(run.output).toBe(`${Array.from({ length: 120_000 }, (_, index) => index + 1).join("\n")}\n`);
+    });
 });

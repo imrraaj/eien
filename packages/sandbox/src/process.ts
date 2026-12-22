@@ -4,7 +4,7 @@ import { commandFailed, type CommandFailed } from "./errors.ts";
 import type { CopyOptions, ExecOptions, ExecResult } from "./types.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const RAW_CAPTURE_BYTES = 1_048_576;
+const HALF_CAPTURE_BYTES = 524_288;
 const OUTPUT_BYTES = 32_768;
 
 /** Quote a string for safe use in a POSIX shell command. */
@@ -31,22 +31,34 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
     return new Promise((resolve, reject) => {
         const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
 
-        const chunks: Buffer[] = [];
-        let captured = 0;
-        let rawTruncated = false;
+        // The first and the last half of the budget: errors and summaries come at the end.
+        const head: Buffer[] = [];
+        let headBytes = 0;
+        let tail: Buffer[] = [];
+        let tailBytes = 0;
+        let droppedBytes = 0;
         let timedOut = false;
         let settled = false;
 
         const capture = (chunk: Buffer) => {
-            if (captured >= RAW_CAPTURE_BYTES) {
-                rawTruncated = true;
-                return;
-            }
-            const remaining = RAW_CAPTURE_BYTES - captured;
-            const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-            chunks.push(slice);
-            captured += slice.length;
-            if (slice.length < chunk.length) rawTruncated = true;
+            const first = chunk.subarray(0, HALF_CAPTURE_BYTES - headBytes);
+            if (first.length > 0) head.push(first);
+            headBytes += first.length;
+
+            const rest = chunk.subarray(first.length);
+            if (rest.length === 0) return;
+            tail.push(rest);
+            tailBytes += rest.length;
+            // Trim only once a whole budget is over, so each byte is copied a bounded number of times.
+            if (tailBytes > 2 * HALF_CAPTURE_BYTES) trimTail();
+        };
+
+        const trimTail = () => {
+            const excess = tailBytes - HALF_CAPTURE_BYTES;
+            if (excess <= 0) return;
+            tail = [Buffer.from(Buffer.concat(tail).subarray(excess))];
+            tailBytes -= excess;
+            droppedBytes += excess;
         };
 
         child.stdout.on("data", capture);
@@ -67,12 +79,17 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
 
-            const truncated = truncateMiddle(Buffer.concat(chunks).toString("utf8"), options.maxOutput);
+            trimTail();
+            const gap = droppedBytes > 0 ? [Buffer.from(`\n\n… [${droppedBytes} bytes dropped] …\n\n`)] : [];
+            const truncated = truncateMiddle(
+                Buffer.concat([...head, ...gap, ...tail]).toString("utf8"),
+                options.maxOutput,
+            );
             resolve({
                 output: truncated.text,
                 exitCode,
                 timedOut,
-                truncated: truncated.truncated || rawTruncated,
+                truncated: truncated.truncated || droppedBytes > 0,
             });
         };
 
