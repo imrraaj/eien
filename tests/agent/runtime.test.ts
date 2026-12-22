@@ -22,11 +22,32 @@ function fakeModelServer() {
             const last = [...body.messages].reverse().find((message) => message.role === "user");
             if (JSON.stringify(last?.content).includes("slow question")) await Bun.sleep(200);
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
+            const order = typeof last?.content !== "string" ? undefined : /^(spawn|send) (\w+)$/.exec(last.content);
+            const isFirstTurn = body.messages.at(-1)?.role === "user";
+            const toolCall = order &&
+                isFirstTurn && {
+                    role: "assistant",
+                    tool_calls: [
+                        {
+                            index: 0,
+                            id: `call-${requests.length}`,
+                            type: "function",
+                            function: {
+                                name: "subagent",
+                                arguments: JSON.stringify({ action: order[1], name: order[2], message: "worker task" }),
+                            },
+                        },
+                    ],
+                };
             const chunk = (delta: object, finish: string | null) =>
                 `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
             const usage = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`;
             return new Response(
-                chunk({ role: "assistant", content: text }, null) + chunk({}, "stop") + usage + "data: [DONE]\n\n",
+                (toolCall
+                    ? chunk(toolCall, null) + chunk({}, "tool_calls")
+                    : chunk({ role: "assistant", content: text }, null) + chunk({}, "stop")) +
+                    usage +
+                    "data: [DONE]\n\n",
                 { headers: { "content-type": "text/event-stream" } },
             );
         },
@@ -234,6 +255,41 @@ describe("agent runtime", () => {
         await runtime.close();
 
         expect(model.requests.at(-1)?.model).toBe("other");
+    });
+
+    test("subagents know their environment and follow model switches", async () => {
+        const baseUrl = `http://localhost:${model.server.port}/v1`;
+        const path = join(dir, "models-workers.json");
+        const provider = (id: string) => ({ baseUrl, apiKey: "x", models: [{ id }] });
+        await writeFile(path, JSON.stringify({ providers: { one: provider("before"), two: provider("after") } }));
+        const llm = createLlm(loadEnv({ MODELS_PATH: path, MODEL_SELECTION_PATH: join(dir, "workers-model.json") }));
+        const out = recordingOutbox();
+        const runtime = await createAgentRuntime({
+            storagePath: join(dir, "workers.sqlite"),
+            models: llm.models,
+            model: llm.selection,
+            maxTurns: 5,
+            sandbox,
+            web: { mcpUrl: "http://localhost:1" },
+            outbox: out.outbox,
+            instructions: () => "main prompt",
+            workerManual: "the workspace is /work",
+            log: createLogger({ level: "error" }),
+        });
+        const workerRequests = () =>
+            model.requests.filter((request) => String(request.messages[0]?.content).includes('subagent "helper"'));
+
+        await runtime.prompt(chat, "spawn helper", "worker-1");
+        await out.until((message) => message.kind === "text" && message.text.includes("[subagent helper finished]"));
+        expect(workerRequests().at(-1)?.model).toBe("before");
+        expect(String(workerRequests()[0]?.messages[0]?.content)).toContain("the workspace is /work");
+
+        await runtime.setModel({ provider: "two", modelId: "after" });
+        const before = workerRequests().length;
+        await runtime.prompt(chat, "send helper", "worker-2");
+        while (workerRequests().length === before) await Bun.sleep(5);
+        expect(workerRequests().at(-1)?.model).toBe("after");
+        await runtime.close();
     });
 
     test("injects current memory and refreshes it before the next run", async () => {

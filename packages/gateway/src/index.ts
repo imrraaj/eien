@@ -71,8 +71,8 @@ async function main(): Promise<void> {
     const sandbox = createSandbox(sandboxConfig(env));
     const storagePath = `${env.STATE_DIR}/eien.sqlite`;
     const memory = new MemoryStore(resolve(env.MEMORY_PATH ?? join(env.STATE_DIR, "memory.md")), env.MEMORY_MAX_BYTES);
-    const base =
-        env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${operatingManual(sandbox.name, sandbox.root)}`;
+    const manual = operatingManual(sandbox.name, sandbox.root);
+    const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${manual}`;
 
     // The web app reads the transcript through the runtime, which opens after services register.
     let feed: ConversationFeed | undefined;
@@ -124,6 +124,7 @@ async function main(): Promise<void> {
         outbox: outputs,
         memory,
         instructions: (service, memoryText) => buildInstructions(base, outputs.promptHint(service), memoryText),
+        workerManual: manual,
         log,
     });
     feed = runtime;

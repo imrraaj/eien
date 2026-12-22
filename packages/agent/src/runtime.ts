@@ -35,7 +35,7 @@ import { MemoryStore, createMemoryTools } from "./memory.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
 import { Schedule, Schedules, removeSchedule, scheduleInfos, scheduleTool } from "./schedules.ts";
 import { openSqliteStorage } from "./sqlite.ts";
-import { SubagentExtension } from "./subagents.ts";
+import { createSubagentExtension, subagentsOf, workerInstructions } from "./subagents.ts";
 import { createWorkTools } from "./tools.ts";
 import { NoChat, exportFile, intake } from "./transfer.ts";
 
@@ -60,6 +60,8 @@ export interface RuntimeOptions {
     memory?: MemoryStore;
     /** System prompt for chats on a service, given the current memory contents. */
     instructions: (service: string, memory: string) => string;
+    /** What subagents are told about their environment, after their role. */
+    workerManual?: string;
     log: Logger;
 }
 
@@ -90,7 +92,7 @@ export interface AgentRuntime extends ConversationFeed {
         options?: PromptOptions,
     ): Promise<Result<void, CommandFailed>>;
     reset(chat: Address): Promise<void>;
-    /** Switch every open conversation to another model in the registry. */
+    /** Switch every open conversation and its subagents to another model in the registry. */
     setModel(model: ModelRef): Promise<void>;
     schedules(chat: Address): Promise<ScheduleInfo[]>;
     /** False when there is no schedule by that name. */
@@ -157,9 +159,11 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         tasks: [Schedule],
         tools: [...createWorkTools(sandbox, options.web, deliverFile), ...createMemoryTools(memory), scheduleTool],
     });
+    const workerManual = options.workerManual ?? "";
+    const subagentExtension = createSubagentExtension(workerManual);
     const registry = createRegistry();
     registry.install(toolsExtension);
-    registry.install(SubagentExtension);
+    registry.install(subagentExtension);
 
     const harness = await Harness.open(
         await openSqliteStorage(options.storagePath),
@@ -193,6 +197,24 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             have.cwd !== want.cwd ||
             have.maxTurns !== want.maxTurns;
         if (stale) await conversation.configure(want, CHORD);
+    }
+
+    /** Workers copy the chat's settings once, when spawned; keep the model and manual current afterwards. */
+    async function syncWorkers(conversation: Conversation): Promise<void> {
+        const workers = await conversation.commit((tx) => subagentsOf(tx, conversation.id), CHORD);
+        for (const [name, id] of workers) {
+            const worker = await harness.conversation(id, CHORD);
+            if (!worker) continue;
+            const have = await worker.agent(CHORD);
+            const instructions = workerInstructions(name, workerManual);
+            const { provider, modelId } = currentModel;
+            if (
+                have.model?.provider !== provider ||
+                have.model?.modelId !== modelId ||
+                have.instructions !== instructions
+            )
+                await worker.configure({ model: { provider, modelId }, instructions }, CHORD);
+        }
     }
 
     /** Forward finished answers to the chat, from the last one delivered, and record each delivery. */
@@ -233,6 +255,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     async function attach(conversation: Conversation, to: Address, memoryText: string): Promise<Conversation> {
         addresses.set(conversation.id, to);
         await syncAgent(conversation, to.service, memoryText);
+        await syncWorkers(conversation);
         await deliverAnswers(conversation, to);
         return conversation;
     }
@@ -247,7 +270,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
             await configure(tx, created.id, {
                 ...agentFor(to.service, memoryText),
-                extensions: [toolsExtension, SubagentExtension],
+                extensions: [toolsExtension, subagentExtension],
             });
             chats.conversations[key] = created.id;
             return created.id;
@@ -343,6 +366,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                     const conversation = await pending;
                     const to = addresses.get(conversation.id);
                     if (to !== undefined) await syncAgent(conversation, to.service, memoryText);
+                    await syncWorkers(conversation);
                 }),
             );
         },
