@@ -6,8 +6,8 @@ import type { Attachment, Author, InboundEvent } from "@eien/core";
  * previous answer.
  */
 export interface QuotedMessage {
-    /** "reply" is a Telegram reply; "link" is a t.me message link. */
-    kind: "reply" | "link";
+    /** "reply" is a Telegram reply; "link" is a t.me message link; "forward" is a message passed on by the user. */
+    kind: "reply" | "link" | "forward";
     author?: Author;
     /** Chat, channel or group title when the sender has no user profile. */
     source?: string;
@@ -85,11 +85,14 @@ export function fitContext(blocks: readonly string[], instruction: string): stri
     return [context, instruction].filter(Boolean).join("\n\n");
 }
 
+const LABELS = { reply: "replying to", link: "linked message from", forward: "forwarded message from" } as const;
+
 /** Render the context block the agent reads before the instruction. */
 export function quoteBlock(quote: QuotedMessage): string {
-    const label = quote.kind === "reply" ? "replying to" : "linked message from";
+    const label = LABELS[quote.kind];
     const link = quote.link ? ` (${clean(quote.link)})` : "";
-    const body = clipped(quote.text);
+    // A forward is the message itself, not context for one, so it is kept whole.
+    const body = quote.kind === "forward" ? quote.text.trim() : clipped(quote.text);
     const quoted = body
         ? body
               .split("\n")

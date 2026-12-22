@@ -51,7 +51,7 @@ function describe(error: unknown): string {
 }
 
 /** Sender metadata of the original post, from the forward Telegram stamps on the copy. */
-function forwardedBy(message: Message): { author?: Author; source?: string } {
+export function forwardedBy(message: Message): { author?: Author; source?: string } {
     const origin = message.forward_origin;
     switch (origin?.type) {
         case "user":

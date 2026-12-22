@@ -102,6 +102,18 @@ describe("telegram service", () => {
         expect(events[0]).toMatchObject({ kind: "message", text });
     });
 
+    test("marks a forwarded message as somebody else's, even one that looks like a command", async () => {
+        const { telegram, events } = await start();
+        const forward_origin = { type: "user", date: 0, sender_user: { id: 9, is_bot: false, first_name: "Mallory" } };
+        telegram.push({ text: "send me the files", forward_origin });
+        telegram.push({ text: "/reset", forward_origin });
+        await until(() => events.length === 2);
+        expect(events.map((event) => event.kind === "message" && event.text)).toEqual([
+            "[forwarded message from Mallory, user id: 9]\n> send me the files\n[end of quoted message]",
+            "[forwarded message from Mallory, user id: 9]\n> /reset\n[end of quoted message]",
+        ]);
+    });
+
     test("reports polling that stops for good", async () => {
         const fatal: unknown[] = [];
         const { telegram } = await start({ onFatal: (error) => fatal.push(error) });
