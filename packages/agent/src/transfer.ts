@@ -36,8 +36,8 @@ export async function intake(
         return await Result.gen(async function* () {
             yield* Result.await(makeSandboxDir(sandbox, dir));
             const notes: string[] = [];
-            for (const file of attachments) {
-                const remote = `${dir}/${Date.now().toString(36)}-${file.name}`;
+            for (const [index, file] of attachments.entries()) {
+                const remote = `${dir}/${Date.now().toString(36)}-${index}-${file.name}`;
                 yield* Result.await(sandbox.copyIn(file.localPath, remote));
                 notes.push(
                     `[attached file saved in the sandbox: ${remote} (${file.name}, ${file.mime}, ${formatBytes(file.size)})]`,

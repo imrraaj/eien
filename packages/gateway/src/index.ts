@@ -19,6 +19,7 @@ import { createLlm, type ModelSelection } from "@eien/llm";
 import { createSandbox, type SandboxConfig } from "@eien/sandbox";
 import { createTelegramService } from "@eien/telegram";
 import { createWebService } from "@eien/web";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
 
@@ -219,6 +220,7 @@ async function main(): Promise<void> {
             return setModel(event, next);
         }
         if (event.text.length > MAX_INPUT_CHARS) {
+            await Promise.all(event.attachments.map((file) => rm(file.localPath, { force: true })));
             return reply(event, `Message too long (${event.text.length} chars). The limit is ${MAX_INPUT_CHARS}.`);
         }
         if (!event.text && event.attachments.length === 0) return reply(event, "How can I help?");

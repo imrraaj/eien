@@ -114,9 +114,17 @@ export function downloadAttachment(
         );
         if (!response.ok) yield* new DownloadFailed({ message: `download failed (HTTP ${response.status})` });
 
-        const bytes = new Uint8Array(await response.arrayBuffer());
         const localPath = join(tmpdir(), `eien-in-${randomUUID()}-${ref.name}`);
-        await writeFile(localPath, bytes);
-        return Result.ok({ localPath, name: ref.name, mime: ref.mime, size: bytes.length });
+        const size = yield* Result.await(
+            Result.tryPromise({
+                try: async () => {
+                    const bytes = new Uint8Array(await response.arrayBuffer());
+                    await writeFile(localPath, bytes);
+                    return bytes.length;
+                },
+                catch: fail("download failed"),
+            }),
+        );
+        return Result.ok({ localPath, name: ref.name, mime: ref.mime, size });
     });
 }
