@@ -102,4 +102,19 @@ describe("telegram service", () => {
         await until(() => fatal.length === 1);
         expect(String(fatal[0])).toContain("Conflict");
     });
+
+    test("sends a caption over Telegram's limit as a message of its own", async () => {
+        const { telegram, service } = await start();
+        const send = (caption: string) =>
+            service.send("7", { kind: "file", localPath: import.meta.path, name: "a.txt", size: 10, caption });
+        expect((await send("short")).isOk()).toBe(true);
+        expect((await send("long ".repeat(300))).isOk()).toBe(true);
+        const sends = telegram.calls.filter((call) => call.method.startsWith("send"));
+        const sent = sends.map((call) => [call.method, call.body.caption]);
+        expect(sent).toEqual([
+            ["sendDocument", "short"],
+            ["sendDocument", undefined],
+            ["sendMessage", undefined],
+        ]);
+    });
 });

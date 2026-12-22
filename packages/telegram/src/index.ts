@@ -26,6 +26,8 @@ import { declinesReply, hasContent, splitMessage } from "./text.ts";
 
 /** Bot API uploads stop at 50 MB. */
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+/** Telegram rejects a file whose caption is longer. */
+const MAX_CAPTION_CHARS = 1_024;
 /** Only a genuinely long run gets a message; short ones just show typing. */
 const SLOW_RUN_MS = 60_000;
 const TYPING_REFRESH_MS = 4_500;
@@ -383,18 +385,19 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 return;
             }
             case "file": {
+                const { caption } = message;
+                const fits = caption === undefined || caption.length <= MAX_CAPTION_CHARS;
                 // A file replaces the pending placeholder: keep its caption there when there is one.
                 const placeholder = thinking.takeAnswered(chat);
                 if (placeholder !== undefined) {
                     const applied =
-                        message.caption === undefined
-                            ? false
-                            : await editThinking(chat, placeholder, message.caption, false);
+                        caption === undefined || !fits ? false : await editThinking(chat, placeholder, caption, false);
                     if (!applied) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                 }
                 await bot.api.sendDocument(chat, new InputFile(createReadStream(message.localPath), message.name), {
-                    caption: message.caption,
+                    caption: fits ? caption : undefined,
                 });
+                if (caption !== undefined && !fits) await sendChunks(bot.api, chat, caption, undefined);
                 return;
             }
             case "status":
