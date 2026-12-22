@@ -71,6 +71,8 @@ export interface Llm {
     readonly selection: ModelSelection;
     /** Switch the active model, or return undefined when nothing matches. */
     select(input: string): ModelSelection | undefined;
+    /** Providers whose `apiKeyEnv` names a variable that is not set; their requests go out without a key. */
+    readonly missingKeys: readonly { provider: string; variable: string }[];
     /** Persist a selection so it survives restarts. */
     remember(selection: ModelSelection): void;
 }
@@ -137,9 +139,16 @@ export function createLlm(env: Env): Llm {
     const restored = wanted === undefined ? undefined : resolveSelection(wanted, catalog);
     let selection: ModelSelection = restored ?? catalog[0]!;
 
+    const missingKeys = Object.entries(file?.providers ?? {}).flatMap(([provider, { apiKey, apiKeyEnv }]) =>
+        apiKey === undefined && apiKeyEnv !== undefined && !process.env[apiKeyEnv]
+            ? [{ provider, variable: apiKeyEnv }]
+            : [],
+    );
+
     return {
         models,
         catalog,
+        missingKeys,
         get selection() {
             return selection;
         },

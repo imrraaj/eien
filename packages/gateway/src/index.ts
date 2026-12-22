@@ -69,6 +69,7 @@ async function main(): Promise<void> {
     }
 
     const llm = createLlm(env);
+    for (const missing of llm.missingKeys) log.warn("provider has no API key: its variable is not set", missing);
     const sandbox = createSandbox(sandboxConfig(env));
     const storagePath = `${env.STATE_DIR}/eien.sqlite`;
     const memory = new MemoryStore(resolve(env.MEMORY_PATH ?? join(env.STATE_DIR, "memory.md")), env.MEMORY_MAX_BYTES);

@@ -120,6 +120,7 @@ describe("model config", () => {
                     },
                     other: {
                         baseUrl: "http://localhost:8080/v1",
+                        apiKeyEnv: "EIEN_TEST_UNSET_KEY",
                         models: [{ id: "m" }],
                     },
                 },
@@ -129,6 +130,7 @@ describe("model config", () => {
         const llm = createLlm(env);
         expect(llm.catalog.map((entry) => entry.ref)).toEqual(["local/gpt-5.1", "local/qwen3", "other/m"]);
         expect(llm.selection.ref).toBe("local/gpt-5.1");
+        expect(llm.missingKeys).toEqual([{ provider: "other", variable: "EIEN_TEST_UNSET_KEY" }]);
         expect(llm.models.getModels().map((model) => `${model.provider}/${model.id}`)).toEqual([
             "local/gpt-5.1",
             "local/qwen3",
