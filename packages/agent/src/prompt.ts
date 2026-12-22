@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 /** The persona shipped with the repo; `SOUL_PATH` points somewhere else. */
-const DEFAULT_SOUL_PATH = new URL("../../../prompts/SOUL.md", import.meta.url).pathname;
+const DEFAULT_SOUL_PATH = fileURLToPath(new URL("../../../prompts/SOUL.md", import.meta.url));
 
 /** Read the persona file. An empty file means no persona section. */
 export async function loadSoul(path: string = DEFAULT_SOUL_PATH): Promise<string> {

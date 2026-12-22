@@ -21,6 +21,7 @@ import { createTelegramService } from "@eien/telegram";
 import { createWebService } from "@eien/web";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createOutbox } from "./outbox.ts";
 
 const MAX_INPUT_CHARS = 8_000;
@@ -28,7 +29,7 @@ const SHUTDOWN_TIMEOUT_MS = 20_000;
 /** The inbound event a reply belongs to. */
 type Source = Pick<InboundEvent, "from" | "id">;
 
-const WEB_APP_DIR = new URL("../../../apps/web/dist", import.meta.url).pathname;
+const WEB_APP_DIR = fileURLToPath(new URL("../../../apps/web/dist", import.meta.url));
 
 const HELP = [
     "Send me a task; I work in the sandbox with bash, read, write, and edit.",
