@@ -2,12 +2,14 @@ import type { Attachment, Author, InboundEvent } from "@eien/core";
 
 /**
  * A message quoted ahead of the user's instruction: what they replied to, or
- * what a t.me link points at. The agent works on the quote, not on its own
- * previous answer.
+ * what a t.me link points at. The agent works on the quote.
  */
 export interface QuotedMessage {
-    /** "reply" is a Telegram reply; "link" is a t.me message link; "forward" is a message passed on by the user. */
-    kind: "reply" | "link" | "forward";
+    /**
+     * "reply" is a Telegram reply; "link" is a t.me message link; "forward" is a message
+     * passed on by the user; "own" is a reply to one of the bot's messages.
+     */
+    kind: "reply" | "link" | "forward" | "own";
     author?: Author;
     /** Chat, channel or group title when the sender has no user profile. */
     source?: string;
@@ -85,7 +87,12 @@ export function fitContext(blocks: readonly string[], instruction: string): stri
     return [context, instruction].filter(Boolean).join("\n\n");
 }
 
-const LABELS = { reply: "replying to", link: "linked message from", forward: "forwarded message from" } as const;
+const LABELS = {
+    reply: "replying to",
+    link: "linked message from",
+    forward: "forwarded message from",
+    own: "replying to your message",
+} as const;
 
 /** Render the context block the agent reads before the instruction. */
 export function quoteBlock(quote: QuotedMessage): string {
@@ -100,5 +107,6 @@ export function quoteBlock(quote: QuotedMessage): string {
               .join("\n")
         : "> [no text]";
     const files = quote.attachmentCount ? `\n> [${quote.attachmentCount} attachment(s) copied to the sandbox]` : "";
-    return `[${label} ${who(quote)}${link}]\n${quoted}${files}\n[end of quoted message]`;
+    const from = quote.kind === "own" ? "" : ` ${who(quote)}`;
+    return `[${label}${from}${link}]\n${quoted}${files}\n[end of quoted message]`;
 }

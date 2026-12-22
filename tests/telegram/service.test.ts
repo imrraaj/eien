@@ -114,6 +114,22 @@ describe("telegram service", () => {
         ]);
     });
 
+    test("says which of the bot's messages a reply is about", async () => {
+        const { telegram, events } = await start();
+        const to = (text: string) => ({
+            reply_to_message: { message_id: 5, date: 0, chat: { id: 7 }, from: { id: 1, is_bot: true }, text },
+        });
+        telegram.push({ text: "redo this", ...to("old answer") });
+        telegram.push({ text: "why?", ...to("one. two."), quote: { text: "two.", position: 5, is_manual: true } });
+        telegram.push({ text: "hurry", ...to("Thinking…") });
+        await until(() => events.length === 3);
+        expect(events.map((event) => event.kind === "message" && [event.text, event.replyToBot])).toEqual([
+            ["[replying to your message]\n> old answer\n[end of quoted message]\n\nredo this", true],
+            ["[replying to your message]\n> two.\n[end of quoted message]\n\nwhy?", true],
+            ["hurry", true],
+        ]);
+    });
+
     test("reports polling that stops for good", async () => {
         const fatal: unknown[] = [];
         const { telegram } = await start({ onFatal: (error) => fatal.push(error) });
