@@ -91,7 +91,8 @@ export interface AgentRuntime extends ConversationFeed {
         attachments?: readonly Attachment[],
         options?: PromptOptions,
     ): Promise<Result<void, CommandFailed>>;
-    reset(chat: Address): Promise<void>;
+    /** Clear the chat's context. A run in flight finishes first; resolves with whether there was one. */
+    reset(chat: Address): Promise<{ afterRun: boolean }>;
     /** Switch every open conversation and its subagents to another model in the registry. */
     setModel(model: ModelRef): Promise<void>;
     schedules(chat: Address): Promise<ScheduleInfo[]>;
@@ -355,7 +356,13 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         },
 
         async reset(chat) {
-            await (await conversationFor(chat, await memoryForPrompt())).reset(undefined, CHORD);
+            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const afterRun = await conversation.commit(
+                async (tx) => (await tx.doc(LiveDoc, conversation.id)).run !== undefined,
+                CHORD,
+            );
+            await conversation.reset(undefined, CHORD);
+            return { afterRun };
         },
 
         async setModel(model) {

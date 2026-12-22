@@ -209,6 +209,19 @@ describe("agent runtime", () => {
         await second.close();
     });
 
+    test("reset says whether a run has to finish first", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "reset.sqlite"));
+        expect(await runtime.reset(chat)).toEqual({ afterRun: false });
+        await runtime.prompt(chat, "slow question", "reset-1");
+        expect(await runtime.reset(chat)).toEqual({ afterRun: true });
+        await out.until((message) => message.kind === "text" && message.text === "echo: slow question");
+        await runtime.prompt(chat, "fresh", "reset-2");
+        await out.until((message) => message.kind === "text" && message.text === "echo: fresh");
+        await runtime.close();
+        expect(model.requests.at(-1)?.messages.map((message) => message.role)).toEqual(["system", "user"]);
+    });
+
     test("a repeated request id is admitted once", async () => {
         const out = recordingOutbox();
         const runtime = await open(out.outbox);

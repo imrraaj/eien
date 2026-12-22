@@ -172,9 +172,13 @@ async function main(): Promise<void> {
             case "start":
             case "help":
                 return reply(event, HELP);
-            case "reset":
-                await runtime.reset(from);
-                return reply(event, "Context cleared.");
+            case "reset": {
+                const { afterRun } = await runtime.reset(from);
+                return reply(
+                    event,
+                    afterRun ? "I'll clear the context once the current run is done." : "Context cleared.",
+                );
+            }
             case "schedules":
                 return reply(event, formatSchedules(await runtime.schedules(from), Date.now()));
             case "unschedule": {
