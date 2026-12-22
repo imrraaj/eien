@@ -149,6 +149,13 @@ describe("telegram service", () => {
         expect(events[4]).toMatchObject({ kind: "message", text: first });
     });
 
+    test("registers its commands with Telegram", async () => {
+        const { telegram } = await start({ commands: [{ name: "stop", description: "stop it" }] });
+        await until(() => telegram.calls.some((call) => call.method === "setMyCommands"));
+        const call = telegram.calls.find((each) => each.method === "setMyCommands");
+        expect(call?.body.commands).toEqual([{ command: "stop", description: "stop it" }]);
+    });
+
     test("reports polling that stops for good", async () => {
         const fatal: unknown[] = [];
         const { telegram } = await start({ onFatal: (error) => fatal.push(error) });

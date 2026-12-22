@@ -20,18 +20,23 @@ const SHUTDOWN_TIMEOUT_MS = 20_000;
 /** The inbound event a reply belongs to. */
 type Source = Pick<InboundEvent, "from" | "id">;
 
+/** What the user can type; also registered with Telegram, which offers them after a "/". */
+const COMMANDS = [
+    { name: "stop", description: "stop what I'm doing, including subagents and queued messages" },
+    { name: "reset", description: "clear this chat's context" },
+    { name: "schedules", description: "list reminders and repeating tasks" },
+    { name: "unschedule", usage: "<name>", description: "cancel one" },
+    { name: "model", description: "show the active model" },
+    { name: "models", description: "pick a model with buttons (* marks the current one)" },
+    { name: "setmodel", usage: "<ref>", description: "switch models (e.g. openrouter/anthropic/claude-sonnet-4.5)" },
+    { name: "status", description: "sandbox and limits" },
+    { name: "help", description: "list the commands" },
+];
+
 const HELP = [
     "Send me a task; I work in the sandbox with bash, read, write, and edit.",
     "",
-    "/stop: stop what I'm doing, including subagents and queued messages",
-    "/reset: clear this chat's context",
-    "/schedules: list reminders and repeating tasks",
-    "/unschedule <name>: cancel one",
-    "/model: show the active model",
-    "/models: pick a model with buttons (* marks the current one)",
-    "/setmodel <ref>: switch models (e.g. openrouter/anthropic/claude-sonnet-4.5)",
-    "/status: sandbox and limits",
-    "/help: this message",
+    ...COMMANDS.map(({ name, usage, description }) => `/${name}${usage ? ` ${usage}` : ""}: ${description}`),
 ].join("\n");
 
 function sandboxConfig(env: Env): SandboxConfig {
@@ -70,6 +75,10 @@ async function main(): Promise<void> {
         createTelegramService({
             token: env.TELEGRAM_BOT_TOKEN,
             allowedUsers: new Set(env.ALLOWED_TELEGRAM_USER_IDS),
+            commands: COMMANDS.map(({ name, usage, description }) => ({
+                name,
+                description: usage ? `${usage}: ${description}` : description,
+            })),
             // A deaf bot looks healthy from outside; exit so the supervisor restarts us.
             onFatal: () => void setTimeout(() => process.exit(1), 100),
             log,

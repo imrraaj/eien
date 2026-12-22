@@ -67,6 +67,8 @@ export interface TelegramOptions {
     token: string;
     /** Numeric Telegram user IDs allowed to talk to the bot. */
     allowedUsers: ReadonlySet<string>;
+    /** Commands offered when the user types "/". */
+    commands?: readonly { name: string; description: string }[];
     /** Free-text names that address the bot in groups. Defaults to "eien" and "eienbot". */
     botNames?: readonly string[];
     /** Polling stopped for good after a successful start: the token was revoked or another instance took over. */
@@ -571,6 +573,15 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                                 "group privacy is on: the bot only sees commands, mentions, and replies to its own messages",
                             );
                         }
+                        const menu = (options.commands ?? []).map(({ name, description }) => ({
+                            command: name,
+                            description,
+                        }));
+                        // Only a convenience: commands work without the menu.
+                        if (menu.length > 0)
+                            void bot.api
+                                .setMyCommands(menu)
+                                .catch((error: unknown) => log.warn("could not register commands", { error }));
                         online = true;
                         resolve();
                     },
