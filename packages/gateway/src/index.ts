@@ -24,6 +24,7 @@ import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
 
 const MAX_INPUT_CHARS = 8_000;
+const SHUTDOWN_TIMEOUT_MS = 20_000;
 /** The inbound event a reply belongs to. */
 type Source = Pick<InboundEvent, "from" | "id">;
 
@@ -241,9 +242,20 @@ async function main(): Promise<void> {
         if (stopping) return;
         stopping = true;
         log.info("shutting down", { signal });
-        await Promise.allSettled(services.map((service) => service.stop()));
-        await runtime.close();
-        await sandbox.close?.();
+        // Stay under systemd's TimeoutStopSec=30; unfinished work is durable and resumes.
+        setTimeout(() => {
+            log.warn("shutdown took too long; exiting");
+            process.exit(1);
+        }, SHUTDOWN_TIMEOUT_MS).unref();
+        try {
+            await Promise.allSettled(services.map((service) => service.stop()));
+            await runtime.close();
+            await sandbox.close?.();
+        } catch (error) {
+            log.error("shutdown failed", { error });
+            process.exit(1);
+        }
+        process.exit(0);
     };
     process.once("SIGINT", () => void shutdown("SIGINT"));
     process.once("SIGTERM", () => void shutdown("SIGTERM"));
