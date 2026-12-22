@@ -3,6 +3,7 @@ interface Placeholder {
     readonly messageId: number;
     /** Id of the inbound event it was posted for. */
     readonly request: string;
+    readonly postedAt: number;
     /** The agent accepted the request, so a run will answer it or end without an answer. */
     admitted: boolean;
 }
@@ -11,8 +12,8 @@ interface Placeholder {
 export class Placeholders {
     readonly #chats = new Map<string, Placeholder[]>();
 
-    add(chat: string, request: string, messageId: number): void {
-        this.#chats.set(chat, [...(this.#chats.get(chat) ?? []), { messageId, request, admitted: false }]);
+    add(chat: string, request: string, messageId: number, postedAt = Date.now()): void {
+        this.#chats.set(chat, [...(this.#chats.get(chat) ?? []), { messageId, request, postedAt, admitted: false }]);
     }
 
     /** Mark a request as accepted. False when it has no placeholder. */
@@ -20,6 +21,12 @@ export class Placeholders {
         const found = this.#chats.get(chat)?.find((each) => each.request === request);
         if (found) found.admitted = true;
         return found !== undefined;
+    }
+
+    /** How long the placeholder of one request has been waiting; 0 when there is none. */
+    age(chat: string, request: string, now = Date.now()): number {
+        const found = this.#chats.get(chat)?.find((each) => each.request === request);
+        return found ? now - found.postedAt : 0;
     }
 
     /** Claim the placeholder of one request, if it is still pending. */

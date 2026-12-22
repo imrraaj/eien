@@ -155,8 +155,9 @@ quoting its answer; the Telegram layer drops that reply and its placeholder
 instead of posting it.
 
 **Feedback.** As soon as a message is accepted the bot replies with a
-"Thinking…" placeholder and edits that same message with the answer when the
-run finishes, so long runs don't look stalled.
+"Thinking…" placeholder and edits that same message with the answer. Telegram
+does not notify for edits, so an answer that took over 15 seconds is sent as a
+new message instead and the placeholder is removed.
 
 **Steering.** While a run is working, replying to one of the bot's messages
 folds the new message into that run — its placeholder becomes "Folded into the

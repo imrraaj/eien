@@ -31,6 +31,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_CAPTION_CHARS = 1_024;
 /** Only a genuinely long run gets a message; short ones just show typing. */
 const SLOW_RUN_MS = 60_000;
+/** Telegram does not notify for edits. After this long the user has likely looked away, so the answer is a new message. */
+const NOTIFY_AFTER_MS = 15_000;
 /** How long an album must be quiet before it counts as complete. */
 const ALBUM_WAIT_MS = 1_000;
 const TYPING_REFRESH_MS = 4_500;
@@ -65,6 +67,8 @@ export interface TelegramOptions {
     apiRoot?: string;
     /** First wait before a failed delivery is repeated; later waits double. */
     retryDelayMs?: number;
+    /** Answers slower than this arrive as a new message, which notifies, instead of an edit. */
+    notifyAfterMs?: number;
     log: Logger;
 }
 
@@ -96,6 +100,7 @@ async function sendHtml(api: Api, chat: string, chunks: readonly string[], reply
 
 export function createTelegramService(options: TelegramOptions): TelegramService {
     const { token, allowedUsers, botNames, log, apiRoot = "https://api.telegram.org" } = options;
+    const notifyAfterMs = options.notifyAfterMs ?? NOTIFY_AFTER_MS;
     const bot = new Bot(token, { client: { apiRoot } });
     /** For what must arrive. Hints such as typing use `bot.api`, which does not retry. */
     const delivery = new Api(token, { apiRoot });
@@ -162,6 +167,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
     /** Send text in place of the placeholder of `request`, or as a new message when there is none. */
     async function sendAnswer(chat: string, text: string, request: string | undefined): Promise<void> {
+        const waited = request === undefined ? 0 : thinking.age(chat, request);
         const placeholder = request === undefined ? undefined : thinking.take(chat, request);
         if (declinesReply(text)) {
             // The run declined to answer: drop its placeholder instead of sending it.
@@ -169,6 +175,13 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             return;
         }
         if (placeholder === undefined) return sendChunks(delivery, chat, text, sourceOf(request));
+
+        if (waited >= notifyAfterMs) {
+            // Send first: if that fails, the placeholder is still there to show something was asked.
+            await sendChunks(delivery, chat, text, sourceOf(request));
+            await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+            return;
+        }
 
         const [first = "", ...rest] = toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT);
         if (first === "") {
@@ -192,7 +205,10 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         const typing = () => void bot.api.sendChatAction(chat, "typing").catch(() => undefined);
         typing();
         const timer = setInterval(typing, TYPING_REFRESH_MS);
-        const slow = setTimeout(() => void bot.api.sendMessage(chat, SLOW_TEXT).catch(() => undefined), SLOW_RUN_MS);
+        const slow = setTimeout(
+            () => void bot.api.sendMessage(chat, SLOW_TEXT, { disable_notification: true }).catch(() => undefined),
+            SLOW_RUN_MS,
+        );
         working.set(chat, () => {
             clearInterval(timer);
             clearTimeout(slow);

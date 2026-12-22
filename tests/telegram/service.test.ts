@@ -176,6 +176,21 @@ describe("telegram service", () => {
         expect(telegram.calls.find((call) => call.body.text === "my answer")?.method).toBe("editMessageText");
     });
 
+    test("a slow answer is a new message, so Telegram notifies", async () => {
+        const { telegram, events, service } = await start({ notifyAfterMs: 20 });
+        telegram.push({ text: "long job" });
+        await until(() => events.length === 1);
+        await Bun.sleep(25);
+        await service.send("7", { kind: "text", text: "done", request: events[0]!.id });
+        const calls = telegram.calls.filter((call) => /^(send|edit|delete)Message/.test(call.method));
+        expect(calls.map((call) => [call.method, call.body.text])).toEqual([
+            ["sendMessage", "Thinking…"],
+            ["sendMessage", "done"],
+            ["deleteMessage", undefined],
+        ]);
+        expect(calls[1]?.body.reply_parameters).toMatchObject({ message_id: 1 });
+    });
+
     test("turns an album into one request with every file", async () => {
         const { telegram, events } = await start();
         const group = { id: -5, type: "supergroup", title: "g" };
