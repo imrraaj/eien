@@ -67,7 +67,7 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
 
-            const truncated = truncateMiddle(Buffer.concat(chunks).toString("utf8"));
+            const truncated = truncateMiddle(Buffer.concat(chunks).toString("utf8"), options.maxOutput);
             resolve({
                 output: truncated.text,
                 exitCode,

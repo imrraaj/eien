@@ -9,6 +9,8 @@ export interface ExecOptions {
     timeoutMs?: number;
     signal?: AbortSignal;
     stdin?: string;
+    /** Output kept before the middle is cut out; defaults to 32 KB, at most 1 MB. */
+    maxOutput?: number;
 }
 
 export interface ExecResult {

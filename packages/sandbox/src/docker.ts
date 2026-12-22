@@ -159,6 +159,7 @@ export class DockerSandbox implements Sandbox {
                 timeoutMs: timeoutSec * 1_000 + EXEC_GRACE_MS,
                 signal: options.signal,
                 stdin: options.stdin,
+                maxOutput: options.maxOutput,
             },
         );
 

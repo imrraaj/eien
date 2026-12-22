@@ -62,6 +62,9 @@ export async function writeText(
     return Result.ok(`wrote ${Buffer.byteLength(content)} bytes to ${absolute}`);
 }
 
+/** Largest file `editText` rewrites; it must fit the exec capture whole. */
+const MAX_EDIT_BYTES = 1_000_000;
+
 export interface EditResult {
     path: string;
     line: number;
@@ -81,14 +84,22 @@ export function editText(
     return Result.gen(async function* () {
         if (!oldText) yield* new EditFailed({ path, reason: "empty", message: "old text must not be empty" });
 
-        const current = yield* Result.await(readText(sandbox, path, { limit: 20_000, signal: options.signal }));
-        if (current.truncated) {
+        // The whole file, never a line window: what is read here is what gets written back.
+        const absolute = yield* resolveInRoot(sandbox.root, path);
+        const file = shellQuote(absolute);
+        const run = await sandbox.exec(
+            `test -f ${file} || { echo "not a readable file" >&2; exit 2; }; cat -- ${file}`,
+            { signal: options.signal, timeoutMs: 30_000, maxOutput: MAX_EDIT_BYTES },
+        );
+        if (run.exitCode !== 0) yield* commandFailed(run.exitCode, run.output, "read failed");
+        if (run.truncated) {
             yield* new EditFailed({
-                path: current.path,
+                path: absolute,
                 reason: "too_large",
-                message: `${current.path} is too large to edit safely (output truncated); use bash or write it in smaller files`,
+                message: `${absolute} is too large to edit safely (over 1 MB); use bash instead`,
             });
         }
+        const current = { path: absolute, text: run.output };
 
         const occurrences = current.text.split(oldText).length - 1;
         if (occurrences === 0) {

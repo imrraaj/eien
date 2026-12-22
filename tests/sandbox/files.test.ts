@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Result } from "better-result";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { editText, readText, writeText } from "../../packages/sandbox/src/files.ts";
 import { statSandboxFile } from "../../packages/sandbox/src/copy.ts";
+import { runProcess } from "../../packages/sandbox/src/process.ts";
 import type { CopyOptions, ExecOptions, ExecResult, Sandbox } from "../../packages/sandbox/src/types.ts";
 
 const ok = (output = ""): ExecResult => ({
@@ -70,15 +74,36 @@ describe("file helpers", () => {
     });
 
     test("editText replaces exactly one occurrence", async () => {
-        const sandbox = new FakeSandbox((command) => (command.includes("sed -n") ? ok("a\nold\nb\n") : ok()));
+        const sandbox = new FakeSandbox((command) => (command.includes("cat --") ? ok("a\nold\nb\n") : ok()));
         const result = (await editText(sandbox, "f.txt", "old", "new")).unwrap();
 
         expect(result).toEqual({ line: 2, path: "/work/f.txt" });
         expect(sandbox.calls.at(-1)?.options?.stdin).toBe("a\nnew\nb\n");
     });
 
+    test("editText keeps every line of a long file", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "eien-edit-"));
+        try {
+            const lines = Array.from({ length: 6_000 }, (_, index) => `line number ${index}`);
+            await writeFile(join(dir, "long.txt"), lines.join("\n"));
+            const sandbox: Sandbox = {
+                driver: "local",
+                name: "local",
+                root: dir,
+                exec: (command, options) => runProcess("bash", ["-c", command], options),
+                copyIn: async () => Result.ok(undefined),
+                copyOut: async () => Result.ok(undefined),
+            };
+            (await editText(sandbox, "long.txt", "line number 5000\n", "changed\n")).unwrap();
+            lines[5_000] = "changed";
+            expect(await readFile(join(dir, "long.txt"), "utf8")).toBe(lines.join("\n"));
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
     test("editText refuses ambiguous matches", async () => {
-        const sandbox = new FakeSandbox((command) => (command.includes("sed -n") ? ok("old\nold\n") : ok()));
+        const sandbox = new FakeSandbox((command) => (command.includes("cat --") ? ok("old\nold\n") : ok()));
         const result = await editText(sandbox, "f.txt", "old", "new");
         if (result.isOk()) throw new Error("expected failure");
         expect(result.error).toMatchObject({ _tag: "EditFailed", reason: "ambiguous" });
@@ -86,7 +111,7 @@ describe("file helpers", () => {
     });
 
     test("editText refuses missing and empty text without writing", async () => {
-        const sandbox = new FakeSandbox((command) => (command.includes("sed -n") ? ok("abc\n") : ok()));
+        const sandbox = new FakeSandbox((command) => (command.includes("cat --") ? ok("abc\n") : ok()));
         const missing = await editText(sandbox, "f.txt", "zzz", "new");
         const empty = await editText(sandbox, "f.txt", "", "new");
         expect(missing.isErr() && missing.error).toMatchObject({ _tag: "EditFailed", reason: "not_found" });
