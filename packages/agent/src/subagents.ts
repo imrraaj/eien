@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { answerText } from "./entries.ts";
+import { toolResult } from "./tool-result.ts";
 
 type SubagentRecord = { conversationId: ConversationId; reported: EntryId[] };
 
@@ -133,6 +134,8 @@ export function createSubagentExtension(manual: string) {
         replay: "unsafe",
         execute: async (args, api, callContext) => {
             const { action, name, message, followUp } = args;
+            /** A refused request, marked as a tool error like every other tool does. */
+            const refuse = (text: string) => toolResult(text, true);
             const reply = (text: string, conversationId?: ConversationId) => ({
                 output: [{ type: "text" as const, text }],
                 ...(conversationId === undefined || name === undefined ? {} : { details: { name, conversationId } }),
@@ -142,6 +145,7 @@ export function createSubagentExtension(manual: string) {
             const find = (each: string) => (Object.hasOwn(agents, each) ? agents[each] : undefined);
 
             if (action === "status") {
+                if (name !== undefined && !find(name)) return refuse(`No subagent named ${name}.`);
                 const lines: string[] = [];
                 for (const each of name === undefined ? Object.keys(agents) : [name]) {
                     const found = find(each);
@@ -152,24 +156,24 @@ export function createSubagentExtension(manual: string) {
                 return reply(lines.length === 0 ? "No subagents." : lines.join("\n"));
             }
 
-            if (name === undefined) return reply(`${action} needs a name.`);
+            if (name === undefined) return refuse(`${action} needs a name.`);
             const agent = find(name);
 
             if (action === "stop") {
-                if (!agent) return reply(`No subagent named ${name}.`);
+                if (!agent) return refuse(`No subagent named ${name}.`);
                 const target = await api.conversation(agent.conversationId, callContext);
                 await target?.abort(callContext);
                 return reply(`Stopped ${name}.`, agent.conversationId);
             }
-            if (action === "send" && !agent) return reply(`No subagent named ${name}.`);
+            if (action === "send" && !agent) return refuse(`No subagent named ${name}.`);
 
-            if (message === undefined) return reply(`${action} needs a message.`);
+            if (message === undefined) return refuse(`${action} needs a message.`);
 
             const outcome = await api.commit(async (tx) => {
                 const state = await tx.doc(Subagents, api.conversationId);
 
                 if (action === "spawn") {
-                    if (Object.hasOwn(state.agents, name)) return { text: `${name} already exists; use send.` };
+                    if (Object.hasOwn(state.agents, name)) return { refused: `${name} already exists; use send.` };
                     const anchor = await tx.createTask(Anchor, null, background);
                     const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
                     await configure(tx, child.id, {
@@ -185,6 +189,7 @@ export function createSubagentExtension(manual: string) {
                 return { text: action === "send" ? `Sent to ${name}.` : `Started ${name}.`, conversationId };
             }, callContext);
 
+            if (outcome.refused !== undefined) return refuse(outcome.refused);
             return reply(outcome.text, outcome.conversationId);
         },
     });
