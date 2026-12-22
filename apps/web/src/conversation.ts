@@ -76,7 +76,8 @@ function reduce(state: State, action: Action): State {
                     return {
                         ...state,
                         rows: [
-                            ...state.rows,
+                            // A refused message never reaches the transcript, so its reply retires it.
+                            ...state.rows.filter((row) => row.kind !== "pending" || row.key !== message.request),
                             {
                                 kind: "notice",
                                 key: `n${message.at}${state.rows.length}`,

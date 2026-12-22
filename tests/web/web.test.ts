@@ -144,7 +144,7 @@ describe("web service", () => {
         expect(received[0]).toEqual({ type: "feed", event: { kind: "live", live: { busy: false, tools: [] } } });
 
         await web.send("main", { kind: "text", text: "answer already in transcript", entry: 12 });
-        await web.send("main", { kind: "text", text: "That run failed (x)." });
+        await web.send("main", { kind: "text", text: "That run failed (x).", request: "web:client-1" });
         await web.send("main", { kind: "status", status: "working" });
         const local = join(dir, "report.txt");
         await writeFile(local, "report body");
@@ -155,6 +155,7 @@ describe("web service", () => {
         socket.close();
 
         expect(received.slice(1).map((message) => message.type)).toEqual(["notice", "status", "file"]);
+        expect(received[1]).toMatchObject({ type: "notice", request: "client-1" });
         const file = received[3]!;
         if (file.type !== "file") throw new Error("expected a file");
 

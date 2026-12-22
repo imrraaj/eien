@@ -26,6 +26,8 @@ export type { ServerMessage } from "./protocol.ts";
 const WEB_ADDRESS: Address = { service: "web", chat: "main" };
 
 const MAX_SEND_BYTES = 100 * 1024 * 1024;
+/** Turns the client's message id into an event id. */
+const EVENT_PREFIX = "web:";
 const FAILED_LOGIN_DELAY_MS = 750;
 
 const PROMPT_HINT = [
@@ -112,7 +114,7 @@ export function createWebService(options: WebServiceOptions): WebService {
         if (tooLarge) return json({ error: `${tooLarge.name} is over ${formatBytes(MAX_UPLOAD_BYTES)}` }, 413);
 
         const from = WEB_ADDRESS;
-        const eventId = `web:${id}`;
+        const eventId = `${EVENT_PREFIX}${id}`;
         const command = uploads.length === 0 ? inboundText(text) : undefined;
         if (command) {
             await sink?.({ kind: "command", from, id: eventId, name: command.command, args: command.args });
@@ -268,7 +270,10 @@ export function createWebService(options: WebServiceOptions): WebService {
             switch (message.kind) {
                 case "text":
                     // Answers are already in the transcript the app shows; only notices need pushing.
-                    if (message.entry === undefined) broadcast({ type: "notice", text: message.text, at: Date.now() });
+                    if (message.entry === undefined) {
+                        const request = message.request?.slice(EVENT_PREFIX.length);
+                        broadcast({ type: "notice", text: message.text, at: Date.now(), request });
+                    }
                     return Result.ok(undefined);
                 case "status":
                     broadcast({ type: "status", status: message.status });

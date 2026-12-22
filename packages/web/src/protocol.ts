@@ -17,7 +17,13 @@ export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export type ServerMessage =
     | { readonly type: "feed"; readonly event: FeedEvent }
     /** Something the bot said outside the transcript: a failed run, a command reply. */
-    | { readonly type: "notice"; readonly text: string; readonly at: number }
+    | {
+          readonly type: "notice";
+          readonly text: string;
+          readonly at: number;
+          /** Client id of the message this replies to, when it is about one. */
+          readonly request?: string;
+      }
     | { readonly type: "file"; readonly file: StoredFile }
     | { readonly type: "status"; readonly status: "working" | "queued" | "steered" | "idle" };
 
