@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isTimeZone } from "./time.ts";
 
 /** Treat empty / whitespace-only env values as unset. */
 const emptyToUndefined = (value: unknown): unknown =>
@@ -33,6 +34,15 @@ const telegramUserIds = z
 const envSchema = z.object({
     LOG_LEVEL: enumWithDefault(["debug", "info", "warn", "error"], "info"),
     STATE_DIR: textWithDefault("state"),
+    /** The user's IANA time zone, for reminders and dates; defaults to the host's. */
+    TIMEZONE: z.preprocess(
+        emptyToUndefined,
+        z
+            .string()
+            .trim()
+            .refine(isTimeZone, "must be an IANA time zone such as Asia/Kolkata")
+            .default(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    ),
     /** Control-plane memory file; defaults to STATE_DIR/memory.md. */
     MEMORY_PATH: optionalNonEmpty,
     MEMORY_MAX_BYTES: intWithDefault(64 * 1024),

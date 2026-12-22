@@ -97,6 +97,7 @@ async function main(): Promise<void> {
         memory,
         instructions: (service, memoryText) => buildInstructions(base, outputs.promptHint(service), memoryText),
         workerManual: manual,
+        timeZone: env.TIMEZONE,
         log,
     });
 

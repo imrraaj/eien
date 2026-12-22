@@ -115,6 +115,7 @@ Tracked examples are `.env.example`, `.env.docker.example`, and
 | `SANDBOX_DOCKER_NETWORK`     | `bridge`               | `bridge` or `none` for the sandbox network           |
 | `SBX_NAME`, `SBX_WORKDIR`    | `agent-1`, `/work`     | container name and workspace                         |
 | `EXA_MCP_URL`, `EXA_API_KEY` | Exa hosted MCP, unset  | web tools; the key only raises limits                |
+| `TIMEZONE`                   | the host's             | your IANA time zone, for reminders and dates         |
 | `LOG_LEVEL`                  | `info`                 | `debug`, `info`, `warn`, `error`                     |
 
 ## Using it

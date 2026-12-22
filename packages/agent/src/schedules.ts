@@ -7,6 +7,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { localTime } from "@eien/core";
 import { Result, TaggedError } from "better-result";
 import { formatDuration, formatSchedules, parseDelay, type ScheduleInfo } from "./schedule-text.ts";
 import { fromResult, toolResult } from "./tool-result.ts";
@@ -33,57 +34,6 @@ export const Schedules = defineDoc<{ items: Record<string, ScheduleEntry> }>({
 export function nextOccurrence(due: number, everyMs: number, now: number): number {
     return due + everyMs * Math.max(1, Math.floor((now - due) / everyMs) + 1);
 }
-
-/**
- * Durable reminder: sleep, put the prompt back into the conversation, and, for a
- * repeating schedule, sleep again. Cancelling only deletes the doc entry: a task
- * that wakes and finds none ends itself, and a stored sleep costs nothing meanwhile.
- */
-export const Schedule = defineTask<ScheduleInput, ScheduleState, null>({
-    name: "eien.schedule",
-    version: 1,
-    initial: (input) => ({ phase: "wait", at: input.at }),
-    phases: {
-        wait: (task, runtime, context) =>
-            runtime.sleepUntil(task.state.checkpoint.at, { phase: "deliver", at: task.state.checkpoint.at }, context),
-
-        deliver: async (task, runtime, context) => {
-            const due = task.state.checkpoint.at;
-            const { name, prompt, everyMs } = task.input;
-
-            // A cancelled schedule's name may be reused; only the entry this task created counts.
-            const live = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items[name];
-            if (live?.taskId === runtime.taskId) {
-                const main = await runtime.conversation(runtime.conversationId, context);
-                await main?.submit(
-                    {
-                        type: "input",
-                        content: prompt,
-                        whenBusy: "followUp",
-                        requestId: `schedule:${runtime.taskId}:${due}`,
-                    },
-                    context,
-                );
-            }
-
-            // Skip repeats missed while the process was down instead of firing them all.
-            const next = everyMs === undefined ? due : nextOccurrence(due, everyMs, runtime.now());
-            await runtime.commit(async (tx) => {
-                const doc = await tx.doc(Schedules, runtime.conversationId);
-                const current = doc.items[name];
-                if (current?.taskId !== runtime.taskId) return { status: "terminal", outcome: { status: "aborted" } };
-                if (everyMs === undefined) {
-                    delete doc.items[name];
-                    return { status: "terminal", outcome: { status: "completed", result: null } };
-                }
-                current.nextAt = next;
-                return { status: "running", checkpoint: { phase: "wait", at: next } };
-            }, context);
-        },
-    },
-    abort: (_task, runtime, context) =>
-        runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-});
 
 export function scheduleInfos(items: Readonly<Record<string, ScheduleEntry>>): ScheduleInfo[] {
     return Object.entries(items).map(([name, item]) => ({
@@ -143,53 +93,118 @@ export async function removeSchedule(tx: Tx, conversationId: ConversationId, nam
     return true;
 }
 
-export const scheduleTool = defineTool({
-    name: "schedule",
-    description:
-        'Durable timers for this chat. action=add (default): schedule({ name, prompt, delay, every? }) runs the prompt later; with every it repeats. action=cancel stops one by name, action=list shows them. Delays look like "30s", "2m", "1h". Survives restarts.',
-    parameters: obj({
-        action: opt(oneOf(["add", "list", "cancel"])),
-        name: opt(str()),
-        delay: opt(str()),
-        every: opt(str()),
-        prompt: opt(str()),
-    }),
-    execute: async (args, api, callContext) => {
-        const action = args.action ?? "add";
-        const items = (await api.snapshot(Schedules, api.conversationId, callContext))?.items ?? {};
-        if (action === "list") return toolResult(formatSchedules(scheduleInfos(items), api.now()));
+/** The schedule tool and the durable task behind it. With a time zone, each firing tells the model the time. */
+export function createScheduler(timeZone?: string) {
+    /** Marks a prompt as the timer's, so the model does not take it for something the user just said. */
+    const heading = (name: string, now: number) =>
+        `[scheduled task "${name}"${timeZone ? `, now: ${localTime(now, timeZone)}` : ""}]`;
 
-        const name = args.name?.trim();
-        if (!name) return toolResult(`${action} needs a name.`, true);
+    /**
+     * Durable reminder: sleep, put the prompt back into the conversation, and, for a
+     * repeating schedule, sleep again. Cancelling only deletes the doc entry: a task
+     * that wakes and finds none ends itself, and a stored sleep costs nothing meanwhile.
+     */
+    const Schedule = defineTask<ScheduleInput, ScheduleState, null>({
+        name: "eien.schedule",
+        version: 1,
+        initial: (input) => ({ phase: "wait", at: input.at }),
+        phases: {
+            wait: (task, runtime, context) =>
+                runtime.sleepUntil(
+                    task.state.checkpoint.at,
+                    { phase: "deliver", at: task.state.checkpoint.at },
+                    context,
+                ),
 
-        if (action === "cancel") {
-            const removed = await api.commit((tx) => removeSchedule(tx, api.conversationId, name), callContext);
-            return removed ? toolResult(`Cancelled ${name}.`) : toolResult(`No schedule named ${name}.`, true);
-        }
+            deliver: async (task, runtime, context) => {
+                const due = task.state.checkpoint.at;
+                const { name, prompt, everyMs } = task.input;
 
-        const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)));
-        if (planned.isErr()) return fromResult(planned);
-        const { prompt, delayMs, everyMs } = planned.value;
-        // Stored values are strict JSON, where a present but undefined field is an error.
-        const repeat = everyMs === undefined ? {} : { everyMs };
+                // A cancelled schedule's name may be reused; only the entry this task created counts.
+                const live = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items[name];
+                if (live?.taskId === runtime.taskId) {
+                    const main = await runtime.conversation(runtime.conversationId, context);
+                    await main?.submit(
+                        {
+                            type: "input",
+                            content: `${heading(name, runtime.now())}\n\n${prompt}`,
+                            whenBusy: "followUp",
+                            requestId: `schedule:${runtime.taskId}:${due}`,
+                        },
+                        context,
+                    );
+                }
 
-        const at = api.now() + delayMs;
-        await api.commit(async (tx) => {
-            const doc = await tx.doc(Schedules, api.conversationId);
-            // A concurrent add of the same name: refuse rather than orphan a sleeping task.
-            if (doc.items[name]) throw new Error(`schedule "${name}" already exists`);
-            const taskId = await tx.createTask(
-                Schedule,
-                { name, prompt, at, ...repeat },
-                { ownership: { kind: "conversation" }, background: true },
+                // Skip repeats missed while the process was down instead of firing them all.
+                const next = everyMs === undefined ? due : nextOccurrence(due, everyMs, runtime.now());
+                await runtime.commit(async (tx) => {
+                    const doc = await tx.doc(Schedules, runtime.conversationId);
+                    const current = doc.items[name];
+                    if (current?.taskId !== runtime.taskId)
+                        return { status: "terminal", outcome: { status: "aborted" } };
+                    if (everyMs === undefined) {
+                        delete doc.items[name];
+                        return { status: "terminal", outcome: { status: "completed", result: null } };
+                    }
+                    current.nextAt = next;
+                    return { status: "running", checkpoint: { phase: "wait", at: next } };
+                }, context);
+            },
+        },
+        abort: (_task, runtime, context) =>
+            runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+    });
+
+    const scheduleTool = defineTool({
+        name: "schedule",
+        description:
+            'Durable timers for this chat. action=add (default): schedule({ name, prompt, delay, every? }) runs the prompt later; with every it repeats. action=cancel stops one by name, action=list shows them. Delays look like "30s", "2m", "1h". Survives restarts.',
+        parameters: obj({
+            action: opt(oneOf(["add", "list", "cancel"])),
+            name: opt(str()),
+            delay: opt(str()),
+            every: opt(str()),
+            prompt: opt(str()),
+        }),
+        execute: async (args, api, callContext) => {
+            const action = args.action ?? "add";
+            const items = (await api.snapshot(Schedules, api.conversationId, callContext))?.items ?? {};
+            if (action === "list") return toolResult(formatSchedules(scheduleInfos(items), api.now()));
+
+            const name = args.name?.trim();
+            if (!name) return toolResult(`${action} needs a name.`, true);
+
+            if (action === "cancel") {
+                const removed = await api.commit((tx) => removeSchedule(tx, api.conversationId, name), callContext);
+                return removed ? toolResult(`Cancelled ${name}.`) : toolResult(`No schedule named ${name}.`, true);
+            }
+
+            const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)));
+            if (planned.isErr()) return fromResult(planned);
+            const { prompt, delayMs, everyMs } = planned.value;
+            // Stored values are strict JSON, where a present but undefined field is an error.
+            const repeat = everyMs === undefined ? {} : { everyMs };
+
+            const at = api.now() + delayMs;
+            await api.commit(async (tx) => {
+                const doc = await tx.doc(Schedules, api.conversationId);
+                // A concurrent add of the same name: refuse rather than orphan a sleeping task.
+                if (doc.items[name]) throw new Error(`schedule "${name}" already exists`);
+                const taskId = await tx.createTask(
+                    Schedule,
+                    { name, prompt, at, ...repeat },
+                    { ownership: { kind: "conversation" }, background: true },
+                );
+                doc.items[name] = { taskId, prompt, ...repeat, nextAt: at };
+            }, callContext);
+
+            return toolResult(
+                everyMs === undefined
+                    ? `Scheduled "${name}" in ${formatDuration(delayMs)}.`
+                    : `Scheduled "${name}" every ${formatDuration(everyMs)}, first in ${formatDuration(delayMs)}.`,
             );
-            doc.items[name] = { taskId, prompt, ...repeat, nextAt: at };
-        }, callContext);
+        },
+    });
 
-        return toolResult(
-            everyMs === undefined
-                ? `Scheduled "${name}" in ${formatDuration(delayMs)}.`
-                : `Scheduled "${name}" every ${formatDuration(everyMs)}, first in ${formatDuration(delayMs)}.`,
-        );
-    },
-});
+    return { task: Schedule, tool: scheduleTool };
+}

@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import {
     addressKey,
+    localTime,
     parseAddressKey,
     type Address,
     type Attachment,
@@ -33,7 +34,7 @@ import { Chats, Delivery } from "./chats.ts";
 import { answerText, callsTools, wasAborted } from "./entries.ts";
 import { MemoryStore, createMemoryTools } from "./memory.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
-import { Schedule, Schedules, removeSchedule, scheduleInfos, scheduleTool } from "./schedules.ts";
+import { Schedules, createScheduler, removeSchedule, scheduleInfos } from "./schedules.ts";
 import { openSqliteStorage } from "./sqlite.ts";
 import { createSubagentExtension, subagentsOf, workerInstructions } from "./subagents.ts";
 import { createWorkTools } from "./tools.ts";
@@ -61,6 +62,8 @@ export interface RuntimeOptions {
     instructions: (service: string, memory: string) => string;
     /** What subagents are told about their environment, after their role. */
     workerManual?: string;
+    /** The user's time zone. When set, every message tells the model when it was sent. */
+    timeZone?: string;
     log: Logger;
 }
 
@@ -120,7 +123,7 @@ function attributed(text: string, author?: Author): string {
 }
 
 export async function createAgentRuntime(options: RuntimeOptions): Promise<AgentRuntime> {
-    const { sandbox, outbox, log } = options;
+    const { sandbox, outbox, timeZone, log } = options;
     const memory = options.memory ?? new MemoryStore(join(dirname(options.storagePath), "memory.md"));
 
     /** Current memory for the system prompt; a read failure degrades to no injected memory. */
@@ -194,10 +197,11 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         );
     }
 
+    const scheduler = createScheduler(timeZone);
     const toolsExtension = defineExtension({
         name: "eien-tools",
-        tasks: [Schedule],
-        tools: [...createWorkTools(sandbox, options.web, deliverFile), ...createMemoryTools(memory), scheduleTool],
+        tasks: [scheduler.task],
+        tools: [...createWorkTools(sandbox, options.web, deliverFile), ...createMemoryTools(memory), scheduler.tool],
     });
     const workerManual = options.workerManual ?? "";
     const subagentExtension = createSubagentExtension(workerManual);
@@ -391,10 +395,11 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     log.info("durable runtime ready", { chats: conversations.size });
 
     return {
-        async prompt(from, text, requestId, attachments = [], options = {}) {
+        async prompt(from, text, requestId, attachments = [], { steer = false, author } = {}) {
             const stored = await intake(sandbox, text, attachments);
             if (stored.isErr()) return stored;
-            const content = attributed(stored.value, options.author);
+            const message = attributed(stored.value, author);
+            const content = timeZone ? `[sent: ${localTime(Date.now(), timeZone)}]\n\n${message}` : message;
             const memoryText = await memoryForPrompt();
             const conversation = await conversationFor(from, memoryText);
             await syncAgent(conversation, from.service, memoryText);
@@ -404,14 +409,14 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
                     type: "input",
                     content,
                     requestId,
-                    whenBusy: options.steer === true ? "steer" : "followUp",
+                    whenBusy: steer ? "steer" : "followUp",
                 });
                 return { busy, id };
             }, CHORD);
 
             const open = requests.get(conversation.id) ?? new Map<SubmissionId, string>();
             requests.set(conversation.id, open.set(admitted.id, requestId));
-            const steered = admitted.busy && options.steer === true;
+            const steered = admitted.busy && steer;
             await send(from, {
                 kind: "status",
                 status: steered ? "steered" : admitted.busy ? "queued" : "working",

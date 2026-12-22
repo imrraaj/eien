@@ -13,3 +13,4 @@ export type {
     OutboundMessage,
     OutputService,
 } from "./types.ts";
+export { isTimeZone, localTime } from "./time.ts";

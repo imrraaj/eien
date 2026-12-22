@@ -115,6 +115,7 @@ describe("agent runtime", () => {
         outbox: ReturnType<typeof recordingOutbox>["outbox"],
         memoryPath?: string,
         storagePath = join(dir, "eien.sqlite"),
+        timeZone?: string,
     ): Promise<AgentRuntime> {
         const env = loadEnv({
             LLM_BASE_URL: `http://localhost:${model.server.port}/v1`,
@@ -133,6 +134,7 @@ describe("agent runtime", () => {
             memory: memoryPath ? new MemoryStore(memoryPath) : undefined,
             instructions: (service, memoryText) =>
                 `test prompt for ${service}${memoryText ? `\n\n<memory>${memoryText}</memory>` : ""}`,
+            timeZone,
             log: createLogger({ level: (process.env.TEST_LOG as "debug") ?? "error" }),
         });
     }
@@ -263,6 +265,20 @@ describe("agent runtime", () => {
         expect(await runtime.stop(chat)).toBe(false);
         await runtime.close();
         expect(JSON.stringify(out.sent)).not.toContain("[subagent slowpoke");
+    });
+
+    test("messages and firing schedules tell the model the local time", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "time.sqlite"), "Asia/Kolkata");
+        await runtime.prompt(chat, "remind tea", "time-1");
+        await out.until((message) => message.kind === "text" && message.text.includes("drink it"));
+        await runtime.close();
+
+        const [answer, reminder] = out.sent.flatMap(([, message]) => (message.kind === "text" ? [message] : []));
+        const time = "\\w{3} \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d Asia/Kolkata";
+        expect(answer?.text).toMatch(new RegExp(`^echo: \\[sent: ${time}\\]\n\nremind tea$`));
+        expect(reminder?.text).toMatch(new RegExp(`^echo: \\[scheduled task "tea", now: ${time}\\]\n\ndrink it$`));
+        expect(reminder?.request).toBeUndefined();
     });
 
     test("a one-time reminder is stored, fires once, and is gone", async () => {
