@@ -13,9 +13,8 @@ import {
     type OutputService,
 } from "@eien/core";
 import { Result } from "better-result";
-import { Bot, InputFile, type Api, type Context } from "grammy";
+import { Api, Bot, InputFile, type Context } from "grammy";
 import type { Message } from "grammy/types";
-import { createReadStream } from "node:fs";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
 import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markdown.ts";
@@ -23,6 +22,7 @@ import { groupGate, withoutPhrase, type GroupGateInput } from "./mentions.ts";
 import { messageLinks, readLinkedMessage } from "./links.ts";
 import { Placeholders } from "./placeholders.ts";
 import { composeInbound, fitContext, quoteBlock, type InboundContext } from "./quote.ts";
+import { isRejected, retryTransient } from "./retry.ts";
 import { declinesReply, hasContent, splitMessage } from "./text.ts";
 
 /** Bot API uploads stop at 50 MB. */
@@ -61,6 +61,8 @@ export interface TelegramOptions {
     onFatal?: (error: unknown) => void;
     /** Bot API server; defaults to Telegram's own. */
     apiRoot?: string;
+    /** First wait before a failed delivery is repeated; later waits double. */
+    retryDelayMs?: number;
     log: Logger;
 }
 
@@ -70,16 +72,22 @@ type FileContext = Context & { message: Message };
 export type TelegramService = InputService & OutputService;
 
 async function sendChunks(api: Api, chat: string, text: string, replyTo: number | undefined): Promise<void> {
+    await sendHtml(api, chat, toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT), replyTo);
+}
+
+async function sendHtml(api: Api, chat: string, chunks: readonly string[], replyTo: number | undefined): Promise<void> {
     let quote = replyTo;
-    for (const chunk of toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT)) {
+    for (const chunk of chunks) {
         const reply =
             quote === undefined ? {} : { reply_parameters: { message_id: quote, allow_sending_without_reply: true } };
         quote = undefined;
         try {
             await api.sendMessage(chat, chunk, { parse_mode: "HTML", ...reply });
-        } catch {
+        } catch (error) {
+            if (!isRejected(error)) throw error;
             // Telegram rejected the markup: resend as readable plain text.
-            for (const plain of splitMessage(htmlToPlainText(chunk))) await api.sendMessage(chat, plain);
+            for (const [index, plain] of splitMessage(htmlToPlainText(chunk)).entries())
+                await api.sendMessage(chat, plain, index === 0 ? reply : {});
         }
     }
 }
@@ -87,6 +95,9 @@ async function sendChunks(api: Api, chat: string, text: string, replyTo: number 
 export function createTelegramService(options: TelegramOptions): TelegramService {
     const { token, allowedUsers, botNames, log, apiRoot = "https://api.telegram.org" } = options;
     const bot = new Bot(token, { client: { apiRoot } });
+    /** For what must arrive. Hints such as typing use `bot.api`, which does not retry. */
+    const delivery = new Api(token, { apiRoot });
+    delivery.config.use(retryTransient(options.retryDelayMs));
     /** Where the Bot API serves this bot's files; contains the token. */
     const fileRoot = `${apiRoot}/file/bot${token}`;
     /** The newest message each chat sent us, quoted by the next answer. */
@@ -131,7 +142,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     /** Edit a placeholder to the given text. Returns false when Telegram refuses. */
     async function editThinking(chat: string, messageId: number, text: string, html: boolean): Promise<boolean> {
         try {
-            await bot.api.editMessageText(chat, messageId, text, html ? { parse_mode: "HTML" } : {});
+            await delivery.editMessageText(chat, messageId, text, html ? { parse_mode: "HTML" } : {});
             return true;
         } catch (error) {
             // Rewriting a message with identical text is harmless, not a failure.
@@ -147,7 +158,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             if (placeholder !== undefined) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
             return;
         }
-        if (placeholder === undefined) return sendChunks(bot.api, chat, text, replyTargets.get(chat));
+        if (placeholder === undefined) return sendChunks(delivery, chat, text, replyTargets.get(chat));
 
         const [first = "", ...rest] = toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT);
         if (first === "") {
@@ -161,15 +172,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             (await editThinking(chat, placeholder, htmlToPlainText(first), false));
         if (!edited) {
             await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            return sendChunks(bot.api, chat, text, replyTargets.get(chat));
+            return sendChunks(delivery, chat, text, replyTargets.get(chat));
         }
-        for (const chunk of rest) {
-            try {
-                await bot.api.sendMessage(chat, chunk, { parse_mode: "HTML" });
-            } catch {
-                for (const plain of splitMessage(htmlToPlainText(chunk))) await bot.api.sendMessage(chat, plain);
-            }
-        }
+        await sendHtml(delivery, chat, rest, undefined);
     }
 
     function startWorking(chat: string): void {
@@ -408,7 +413,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                     },
                 ]);
                 const replyTo = replyTargets.get(chat);
-                await bot.api.sendMessage(chat, message.text, {
+                await delivery.sendMessage(chat, message.text, {
                     reply_markup: { inline_keyboard: keyboard },
                     ...(replyTo === undefined
                         ? {}
@@ -426,10 +431,11 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                         caption === undefined || !fits ? false : await editThinking(chat, placeholder, caption, false);
                     if (!applied) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                 }
-                await bot.api.sendDocument(chat, new InputFile(createReadStream(message.localPath), message.name), {
+                // By path, not as a stream: a retry has to read the file again.
+                await delivery.sendDocument(chat, new InputFile(message.localPath, message.name), {
                     caption: fits ? caption : undefined,
                 });
-                if (caption !== undefined && !fits) await sendChunks(bot.api, chat, caption, undefined);
+                if (caption !== undefined && !fits) await sendChunks(delivery, chat, caption, undefined);
                 return;
             }
             case "status":

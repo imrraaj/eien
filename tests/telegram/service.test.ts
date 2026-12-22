@@ -11,6 +11,8 @@ function fakeTelegram() {
     const updates: object[] = [];
     let nextId = 100;
     let conflict = false;
+    /** Errors the next calls of a method answer with, in order. */
+    const failures: Record<string, Array<{ error_code: number; description: string; parameters?: object }>> = {};
     const ok = (result: unknown) => Response.json({ ok: true, result });
     const server = Bun.serve({
         port: 0,
@@ -36,6 +38,8 @@ function fakeTelegram() {
                 ? ((await request.json()) as Record<string, unknown>)
                 : Object.fromEntries(await request.formData());
             calls.push({ method, body });
+            const failure = failures[method]?.shift();
+            if (failure) return Response.json({ ok: false, ...failure }, { status: failure.error_code });
             if (method === "getFile") return ok({ file_id: body.file_id, file_path: `f/${body.file_id}` });
             if (method === "sendMessage" || method === "sendDocument")
                 return ok({ message_id: nextId++, date: 0, chat: { id: 7, type: "private" } });
@@ -45,6 +49,7 @@ function fakeTelegram() {
     let updateId = 0;
     return {
         calls,
+        failures,
         root: `http://localhost:${server.port}`,
         push(message: object, chat: object = { id: 7, type: "private" }) {
             updateId += 1;
@@ -77,6 +82,7 @@ describe("telegram service", () => {
             token: "1:x",
             allowedUsers: new Set(["42"]),
             apiRoot: telegram.root,
+            retryDelayMs: 1,
             log: createLogger({ sink: () => undefined }),
             ...options,
         });
@@ -117,6 +123,42 @@ describe("telegram service", () => {
             ["sendDocument", undefined],
             ["sendMessage", undefined],
         ]);
+    });
+
+    test("repeats a delivery that failed for a passing reason, with its formatting", async () => {
+        const { telegram, service } = await start();
+        telegram.failures.sendMessage = [
+            { error_code: 429, description: "Too Many Requests", parameters: { retry_after: 0 } },
+            { error_code: 502, description: "Bad Gateway" },
+        ];
+        telegram.failures.sendDocument = [{ error_code: 500, description: "Internal" }];
+        expect((await service.send("7", { kind: "text", text: "**hi**" })).isOk()).toBe(true);
+        const file = { kind: "file", localPath: import.meta.path, name: "a.txt", size: 10 } as const;
+        expect((await service.send("7", file)).isOk()).toBe(true);
+
+        const sends = telegram.calls.filter((call) => call.method.startsWith("send"));
+        expect(sends.map((call) => call.body.text ?? call.method)).toEqual([
+            "<b>hi</b>",
+            "<b>hi</b>",
+            "<b>hi</b>",
+            "sendDocument",
+            "sendDocument",
+        ]);
+        const uploads = sends.filter((call) => call.method === "sendDocument");
+        const sizes = uploads.map(({ body }) =>
+            Object.values(body).map((part) => (part instanceof Blob ? part.size : 0)),
+        );
+        expect(Math.max(...sizes[1]!)).toBe(Bun.file(import.meta.path).size);
+    });
+
+    test("falls back to plain text only when Telegram rejects the markup", async () => {
+        const { telegram, service } = await start();
+        telegram.failures.sendMessage = [{ error_code: 400, description: "Bad Request: can't parse entities" }];
+        expect((await service.send("7", { kind: "text", text: "**hi**" })).isOk()).toBe(true);
+        telegram.failures.sendMessage = [{ error_code: 403, description: "Forbidden: bot was blocked" }];
+        expect((await service.send("7", { kind: "text", text: "**blocked**" })).isErr()).toBe(true);
+        const texts = telegram.calls.filter((call) => call.method === "sendMessage").map((call) => call.body.text);
+        expect(texts).toEqual(["<b>hi</b>", "hi", "<b>blocked</b>"]);
     });
 
     test("turns an album into one request with every file", async () => {
