@@ -6,6 +6,8 @@ const emptyToUndefined = (value: unknown): unknown =>
 
 const nonEmpty = z.string().trim().min(1);
 const optionalNonEmpty = z.preprocess(emptyToUndefined, nonEmpty.optional());
+const enumWithDefault = <const T extends readonly [string, ...string[]]>(values: T, fallback: T[number]) =>
+    z.preprocess(emptyToUndefined, z.enum(values).default(fallback as never));
 const textWithDefault = (fallback: string) =>
     z.preprocess(emptyToUndefined, z.string().trim().min(1).default(fallback));
 const intWithDefault = (fallback: number) =>
@@ -29,7 +31,7 @@ const telegramUserIds = z
  * startup (e.g. the gateway requires the Telegram token and an LLM key).
  */
 const envSchema = z.object({
-    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    LOG_LEVEL: enumWithDefault(["debug", "info", "warn", "error"], "info"),
     STATE_DIR: textWithDefault("state"),
     /** Control-plane memory file; defaults to STATE_DIR/memory.md. */
     MEMORY_PATH: optionalNonEmpty,
@@ -83,11 +85,11 @@ const envSchema = z.object({
     SBX_NAME: textWithDefault("agent-1"),
     SBX_WORKDIR: textWithDefault("/work"),
     /** "docker" for a persistent Linux container, "sbx" for Docker Sandboxes on KVM hosts. */
-    SANDBOX_DRIVER: z.enum(["docker", "sbx"]).default("docker"),
+    SANDBOX_DRIVER: enumWithDefault(["docker", "sbx"], "docker"),
     /** Image the Docker sandbox container runs; built by sandbox/bootstrap.sh. */
     SANDBOX_DOCKER_IMAGE: textWithDefault("eien/sandbox:local"),
     /** "bridge" keeps Docker networking; "none" isolates the sandbox. */
-    SANDBOX_DOCKER_NETWORK: z.enum(["bridge", "none"]).default("bridge"),
+    SANDBOX_DOCKER_NETWORK: enumWithDefault(["bridge", "none"], "bridge"),
     MAX_AGENT_STEPS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(100).default(100)),
 
     EXA_MCP_URL: textWithDefault("https://mcp.exa.ai/mcp"),
