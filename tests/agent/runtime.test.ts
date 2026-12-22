@@ -22,7 +22,8 @@ function fakeModelServer() {
             const last = [...body.messages].reverse().find((message) => message.role === "user");
             if (JSON.stringify(last?.content).includes("slow question")) await Bun.sleep(200);
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
-            const order = typeof last?.content !== "string" ? undefined : /^(spawn|send) (\w+)$/.exec(last.content);
+            const order =
+                typeof last?.content !== "string" ? undefined : /(?:^|\n)(spawn|send|remind) (\w+)$/.exec(last.content);
             const isFirstTurn = body.messages.at(-1)?.role === "user";
             const toolCall = order &&
                 isFirstTurn && {
@@ -33,12 +34,15 @@ function fakeModelServer() {
                             id: `call-${requests.length}`,
                             type: "function",
                             function: {
-                                name: "subagent",
-                                arguments: JSON.stringify({
-                                    action: order[1],
-                                    name: order[2],
-                                    message: order[2] === "slowpoke" ? "slow question" : "worker task",
-                                }),
+                                name: order[1] === "remind" ? "schedule" : "subagent",
+                                arguments:
+                                    order[1] === "remind"
+                                        ? JSON.stringify({ name: order[2], prompt: "drink it", delay: "1s" })
+                                        : JSON.stringify({
+                                              action: order[1],
+                                              name: order[2],
+                                              message: order[2] === "slowpoke" ? "slow question" : "worker task",
+                                          }),
                             },
                         },
                     ],
@@ -259,6 +263,19 @@ describe("agent runtime", () => {
         expect(await runtime.stop(chat)).toBe(false);
         await runtime.close();
         expect(JSON.stringify(out.sent)).not.toContain("[subagent slowpoke");
+    });
+
+    test("a one-time reminder is stored, fires once, and is gone", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "remind.sqlite"));
+        await runtime.prompt(chat, "remind tea", "remind-1");
+        await out.until((message) => message.kind === "text");
+        expect((await runtime.schedules(chat)).map(({ name, everyMs }) => [name, everyMs])).toEqual([
+            ["tea", undefined],
+        ]);
+        await out.until((message) => message.kind === "text" && message.text.includes("drink it"));
+        expect(await runtime.schedules(chat)).toEqual([]);
+        await runtime.close();
     });
 
     test("reset says whether a run has to finish first", async () => {

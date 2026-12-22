@@ -170,6 +170,8 @@ export const scheduleTool = defineTool({
         const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)));
         if (planned.isErr()) return fromResult(planned);
         const { prompt, delayMs, everyMs } = planned.value;
+        // Stored values are strict JSON, where a present but undefined field is an error.
+        const repeat = everyMs === undefined ? {} : { everyMs };
 
         const at = api.now() + delayMs;
         await api.commit(async (tx) => {
@@ -178,10 +180,10 @@ export const scheduleTool = defineTool({
             if (doc.items[name]) throw new Error(`schedule "${name}" already exists`);
             const taskId = await tx.createTask(
                 Schedule,
-                { name, prompt, at, everyMs },
+                { name, prompt, at, ...repeat },
                 { ownership: { kind: "conversation" }, background: true },
             );
-            doc.items[name] = { taskId, prompt, everyMs, nextAt: at };
+            doc.items[name] = { taskId, prompt, ...repeat, nextAt: at };
         }, callContext);
 
         return toolResult(

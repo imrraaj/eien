@@ -66,7 +66,11 @@ const Reporter = defineTask<ReporterInput, ReporterState, null>({
 
             await runtime.commit(async (tx) => {
                 const next = (report?: string) =>
-                    ({ status: "running", checkpoint: { phase: "report", report } }) as const;
+                    ({
+                        status: "running",
+                        // Stored as strict JSON: leave the field out rather than undefined.
+                        checkpoint: { phase: "report", ...(report === undefined ? {} : { report }) },
+                    }) as const;
 
                 if (settled.status === "unanswered") {
                     return next(
