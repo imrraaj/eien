@@ -10,8 +10,13 @@ import { join } from "node:path";
 /** The attachment could not be fetched from Telegram. */
 export class DownloadFailed extends TaggedError("DownloadFailed")<{ message: string; cause?: unknown }> {}
 
+/** grammY types its signal after a polyfill; the native one works. */
+type ApiSignal = Parameters<Api["getFile"]>[1];
+
 /** Bot API downloads stop at 20 MB. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+/** Updates are handled one at a time, so a stalled download would hold up every chat. */
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 interface FileRef {
     fileId: string;
@@ -91,6 +96,7 @@ export function downloadAttachment(
     api: Api,
     message: Message,
     fileRoot: string,
+    timeoutMs = DOWNLOAD_TIMEOUT_MS,
 ): Promise<Result<Attachment | undefined, DownloadFailed>> {
     return Result.gen(async function* () {
         const ref = fileRef(message);
@@ -101,14 +107,18 @@ export function downloadAttachment(
 
         const fail = (message: string) => (cause: unknown) =>
             new DownloadFailed({ message: `${message}: ${String(cause)}`, cause });
+        const signal = AbortSignal.timeout(timeoutMs);
         const file = yield* Result.await(
-            Result.tryPromise({ try: () => api.getFile(ref.fileId), catch: fail("Telegram refused the file") }),
+            Result.tryPromise({
+                try: () => api.getFile(ref.fileId, signal as ApiSignal),
+                catch: fail("Telegram refused the file"),
+            }),
         );
         if (!file.file_path) yield* new DownloadFailed({ message: "Telegram did not return a file path" });
 
         const response = yield* Result.await(
             Result.tryPromise({
-                try: () => fetch(`${fileRoot}/${file.file_path}`),
+                try: () => fetch(`${fileRoot}/${file.file_path}`, { signal }),
                 catch: fail("download failed"),
             }),
         );
