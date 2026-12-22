@@ -10,6 +10,14 @@ export function hasContent(text: string): boolean {
 }
 
 /**
+ * True for the agent's "this was not addressed to me; stay out of it" marker. Accepts
+ * "NO_REPLY", "**NO_REPLY**", "NO\\_REPLY", or "NO_REPLY." alike.
+ */
+export function declinesReply(text: string): boolean {
+    return text.replace(/[^A-Za-z]/g, "").toUpperCase() === "NOREPLY";
+}
+
+/**
  * Split text into Telegram-sized chunks, preferring newline then space
  * boundaries. Never splits a surrogate pair (emoji, some CJK).
  */

@@ -21,7 +21,7 @@ import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markd
 import { groupGate, type GroupGateInput } from "./mentions.ts";
 import { messageLinks, readLinkedMessage } from "./links.ts";
 import { composeInbound, fitContext, quoteBlock, type InboundContext } from "./quote.ts";
-import { splitMessage, hasContent } from "./text.ts";
+import { declinesReply, hasContent, splitMessage } from "./text.ts";
 
 /** Bot API uploads stop at 50 MB. */
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -35,8 +35,6 @@ const SLOW_TEXT = "Still on it. I'll post the result here when it's done.";
 const QUEUED_TEXT = "Got it, I'll fold that in at my next step.";
 const THINKING_TEXT = "Thinking…";
 const STEERED_TEXT = "Folded into the current reply.";
-/** The agent's marker for "this was not addressed to me; stay out of it". */
-const NO_REPLY = "NO_REPLY";
 
 const PROMPT_HINT = [
     "You are chatting on Telegram. Your Markdown is rendered to Telegram HTML: bold, italics, inline code, code blocks, links, and quotes work; keep tables small.",
@@ -160,8 +158,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     }
 
     async function sendAnswer(chat: string, text: string): Promise<void> {
-        // Accept "NO_REPLY", "**NO_REPLY**", or "NO_REPLY." as the same decline marker.
-        if (text.replace(/[^A-Za-z]/g, "").toUpperCase() === NO_REPLY) {
+        if (declinesReply(text)) {
             // The run declined to answer: drop its placeholder instead of sending it.
             const placeholder = takeThinking(chat);
             if (placeholder !== undefined) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);

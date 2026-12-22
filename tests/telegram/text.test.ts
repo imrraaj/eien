@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { hasContent, splitMessage } from "../../packages/telegram/src/text.ts";
+import { declinesReply, hasContent, splitMessage } from "../../packages/telegram/src/text.ts";
 
 describe("hasContent", () => {
     test("ignores punctuation, emoji, and whitespace", () => {
@@ -45,5 +45,18 @@ describe("splitMessage", () => {
     test("rejects invalid limits", () => {
         expect(() => splitMessage("hi", 0)).toThrow(RangeError);
         expect(() => splitMessage("hi", 1.5)).toThrow(RangeError);
+    });
+});
+
+describe("declinesReply", () => {
+    test("matches the marker however the model dresses it up", () => {
+        for (const text of ["NO_REPLY", "**NO_REPLY**", "NO_REPLY.", "NO\\_REPLY", "`no_reply`\n"]) {
+            expect(declinesReply(text)).toBe(true);
+        }
+    });
+
+    test("does not match answers that mention it", () => {
+        expect(declinesReply("I would answer NO_REPLY here")).toBe(false);
+        expect(declinesReply("")).toBe(false);
     });
 });
