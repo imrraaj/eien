@@ -19,7 +19,8 @@ export class FileStore {
         const file: StoredFile = { id: randomUUID(), name: basename(name) || "file", size, caption, at: Date.now() };
         await mkdir(join(this.dir, file.id), { recursive: true });
         await copyFile(localPath, join(this.dir, file.id, file.name));
-        await appendFile(this.#index, `${JSON.stringify(file)}\n`);
+        // The leading newline keeps this entry whole after a torn line.
+        await appendFile(this.#index, `\n${JSON.stringify(file)}\n`);
         return file;
     }
 
@@ -29,7 +30,14 @@ export class FileStore {
         return text
             .split("\n")
             .filter((line) => line.trim() !== "")
-            .map((line) => JSON.parse(line) as StoredFile)
+            .flatMap((line) => {
+                // A crash mid-append leaves one torn line; it must not hide every other file.
+                try {
+                    return [JSON.parse(line) as StoredFile];
+                } catch {
+                    return [];
+                }
+            })
             .reverse();
     }
 
