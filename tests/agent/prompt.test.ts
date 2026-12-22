@@ -21,6 +21,12 @@ describe("system prompt", () => {
         expect(buildInstructions("BASE", "HINT", "  ")).not.toContain("## Memory contents");
     });
 
+    test("never cuts a character in half", () => {
+        const prompt = buildInstructions("BASE", undefined, `x${"é".repeat(MAX_INJECTED_MEMORY_BYTES)}`);
+        expect(prompt).toContain("memory truncated");
+        expect(prompt).not.toContain("\uFFFD");
+    });
+
     test("caps the injected memory and points at memory_read", () => {
         const prompt = buildInstructions("BASE", undefined, "x".repeat(MAX_INJECTED_MEMORY_BYTES + 100));
 

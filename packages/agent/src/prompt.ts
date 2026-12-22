@@ -42,6 +42,12 @@ export function operatingManual(sandboxName: string, root: string): string {
 /** Keep the injected copy small enough that memory cannot crowd out the task. */
 export const MAX_INJECTED_MEMORY_BYTES = 8 * 1024;
 
+/** At most `limit` bytes of UTF-8, never ending in half a character. */
+function clipBytes(text: string, limit: number): string {
+    // `stream` holds an incomplete last character back instead of replacing it.
+    return new TextDecoder().decode(Buffer.from(text).subarray(0, limit), { stream: true });
+}
+
 /**
  * Full system prompt: the base prompt (persona and operating manual), the
  * current control-plane memory, then guidance for the chat's service. Memory
@@ -52,7 +58,7 @@ export function buildInstructions(base: string, serviceHint?: string, memory?: s
     const trimmed = memory?.trim() ?? "";
     const injected =
         Buffer.byteLength(trimmed) > MAX_INJECTED_MEMORY_BYTES
-            ? `${Buffer.from(trimmed).subarray(0, MAX_INJECTED_MEMORY_BYTES).toString("utf8")}\n… [memory truncated; call memory_read for the rest]`
+            ? `${clipBytes(trimmed, MAX_INJECTED_MEMORY_BYTES)}\n… [memory truncated; call memory_read for the rest]`
             : trimmed;
     const memoryBlock = injected ? `## Memory contents\n<memory>\n${injected}\n</memory>` : "";
     return [base, memoryBlock, serviceHint ? `## This chat\n${serviceHint}` : ""].filter(Boolean).join("\n\n");
