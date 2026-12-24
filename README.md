@@ -1,16 +1,42 @@
 <img src="assets/logo-red.svg" alt="eien logo: the character 永, eternity" width="96">
 
-# eien: always-on coding agent
+# eien
 
-A personal coding agent you talk to over Telegram. The agent
-loop runs on **pi-durable** with SQLite storage, so runs, schedules, and
-background workers survive restarts. Tools run inside a small **Docker**
-sandbox: one long-lived Linux container, with each command executed through
-`docker exec`. No KVM or SSH server is required: `bash`, `read`, `write`,
-`edit`, `send_file`, `web_search`, `web_fetch`, `subagent`, `schedule`, and the
-control-plane memory tools.
+**An always-on personal agent that lives in Telegram.** Ask a question, send a
+photo, set a reminder, or hand over a whole task. It searches the web, runs code
+in its own sandbox, remembers what you tell it, and reports back in the chat.
+The name is 永遠, Japanese for "eternity": it stays on, and picks up where it left
+off after a restart.
 
-## Architecture
+[![eien answering questions, reading a photo, plotting a chart, and running scheduled tasks in Telegram](assets/demo.webp)](assets/demo.mp4)
+
+The preview is sped up. Watch the full demo (1:42): [wide](assets/demo.mp4) or
+[vertical](assets/demo-vertical.mp4).
+
+## What it does
+
+| You want to                        | eien                                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------------- |
+| Get an answer                      | writes it into the chat as it goes, with headings, lists, and tables          |
+| Know what is happening now         | searches the web and links its sources                                        |
+| Ask about a photo or a document    | looks at the picture, or opens the file in its sandbox                        |
+| Get something made                 | runs commands and scripts, then sends you the chart, document, or file        |
+| Be reminded, or have it done daily | takes "every weekday at 9am" and runs it on time                              |
+| Look into several things at once   | hands them to background workers and brings the results together              |
+| Not repeat yourself                | keeps your preferences in memory, separately for private chats and each group |
+
+It is self-hosted, answers only the people you allow, and works with any
+OpenAI-compatible model; photos need one that can [see images](#models).
+
+## How it works
+
+The agent loop runs on **pi-durable** with SQLite storage, so runs, schedules, and
+background workers survive restarts. Commands run inside a small **Docker**
+sandbox: one long-lived Linux container, reached through `docker exec`, with no
+KVM or SSH server required. See [Tools](#tools) for everything the agent can
+call.
+
+### Architecture
 
 ```
  Telegram ─┬─> gateway ─> agent runtime ─> outbox ───┬─> Telegram
@@ -215,14 +241,14 @@ is hardcoded in the gateway.
 
 ## Tools
 
-| Tool                                            | Runs where      | Purpose                                      |
-| ----------------------------------------------- | --------------- | -------------------------------------------- |
-| `bash`, `read`, `write`, `edit`                 | sandbox         | coding work; relative paths start at `/work` |
-| `send_file`                                     | sandbox to chat | send a sandbox file to the current chat      |
-| `web_search`, `web_fetch`                       | host            | current information via Exa's hosted MCP     |
-| `subagent`                                      | host            | persistent background workers                |
-| `schedule`                                      | host            | durable one-shot or repeating timers         |
-| `memory_read`, `memory_write`, `memory_replace` | control plane   | persistent memory file, outside the sandbox  |
+| Tool                                            | Runs where      | Purpose                                               |
+| ----------------------------------------------- | --------------- | ----------------------------------------------------- |
+| `bash`, `read`, `write`, `edit`                 | sandbox         | run commands, work with files; paths start at `/work` |
+| `send_file`                                     | sandbox to chat | send a sandbox file to the current chat               |
+| `web_search`, `web_fetch`                       | host            | current information via Exa's hosted MCP              |
+| `subagent`                                      | host            | persistent background workers                         |
+| `schedule`                                      | host            | durable one-shot or repeating timers                  |
+| `memory_read`, `memory_write`, `memory_replace` | control plane   | persistent memory file, outside the sandbox           |
 
 Web and repo content is treated as untrusted data by the prompt.
 
