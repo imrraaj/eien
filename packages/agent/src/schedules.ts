@@ -3,16 +3,17 @@ import type { ConversationId, TaskId, Tx } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { localTime } from "@eien/core";
 import { Result, TaggedError } from "better-result";
-import { formatDuration, formatSchedules, parseDelay } from "./schedule-text.ts";
+import { Cron } from "croner";
+import { formatSchedules, parseDelay } from "./schedule-text.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
 import { fromResult, toolResult } from "./tool-result.ts";
 
 const MAX_DELAY_MS = 30 * 86_400_000;
 const MIN_REPEAT_MS = 10_000;
 
-type ScheduleInput = { name: string; prompt: string; at: number; everyMs?: number };
+type ScheduleInput = { name: string; prompt: string; at: number; everyMs?: number; cron?: string };
 type ScheduleState = { phase: "wait"; at: number } | { phase: "deliver"; at: number };
-type ScheduleEntry = { taskId: TaskId; prompt: string; everyMs?: number; nextAt: number };
+type ScheduleEntry = { taskId: TaskId; prompt: string; everyMs?: number; cron?: string; nextAt: number };
 
 /** Named schedules in a conversation, so they can be listed and cancelled. */
 export const Schedules = defineDoc<{ items: Record<string, ScheduleEntry> }>({
@@ -30,11 +31,20 @@ export function nextOccurrence(due: number, everyMs: number, now: number): numbe
     return due + everyMs * Math.max(1, Math.floor((now - due) / everyMs) + 1);
 }
 
+/** The first time `pattern` matches after `after`; undefined when it never does again. Throws on a bad pattern. */
+export function nextCron(pattern: string, after: number, timeZone?: string): number | undefined {
+    return new Cron(pattern, { mode: "5-part", timezone: timeZone }).nextRun(new Date(after))?.getTime();
+}
+
+/** A date and time on the user's clock, such as "2026-12-25 17:00". */
+const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})$/;
+
 export function scheduleInfos(items: Readonly<Record<string, ScheduleEntry>>): Array<ScheduleInfo> {
     return Object.entries(items).map(([name, item]) => ({
         name,
         prompt: item.prompt,
         everyMs: item.everyMs,
+        cron: item.cron,
         nextAt: item.nextAt,
     }));
 }
@@ -46,33 +56,59 @@ export interface ScheduleRequest {
     name: string;
     prompt?: string;
     delay?: string;
+    at?: string;
     every?: string;
+    cron?: string;
 }
 
 export interface SchedulePlan {
     name: string;
     prompt: string;
-    delayMs: number;
+    /** When it runs first. */
+    at: number;
     everyMs?: number;
+    cron?: string;
+}
+
+/** The clock a request is read against: "17:00" means that time in `timeZone`. */
+export interface ScheduleClock {
+    now: number;
+    timeZone?: string;
 }
 
 /** Validate an add request against the names already taken. Pure, so it is tested on its own. */
 export function planSchedule(
     request: ScheduleRequest,
     taken: ReadonlySet<string>,
+    { now, timeZone }: ScheduleClock,
 ): Result<SchedulePlan, ScheduleRejected> {
     const reject = (message: string) => Result.err(new ScheduleRejected({ message }));
+    /** When a cron pattern or a local date matches next; undefined for one that is invalid or never does. */
+    const matches = (pattern: string) =>
+        Result.try(() => nextCron(pattern, now, timeZone)).match({ ok: (at) => at, err: () => undefined });
     const { name, prompt } = request;
 
     if (!prompt?.trim()) {
         return reject("add needs a prompt.");
     }
-    const delayMs = parseDelay(request.delay ?? "");
-    if (delayMs === undefined) {
-        return reject(`invalid delay "${request.delay ?? ""}"; use e.g. 30s, 2m, 1h`);
+    if (taken.has(name)) {
+        return reject(`"${name}" already exists; cancel it first or pick another name.`);
     }
-    if (delayMs > MAX_DELAY_MS) {
-        return reject("delay is too long (max 30 days)");
+    if ([request.delay, request.at, request.cron].filter((each) => each !== undefined).length !== 1) {
+        return reject("add needs exactly one of delay, at, or cron.");
+    }
+
+    if (request.cron !== undefined) {
+        if (request.every !== undefined) {
+            return reject("cron already repeats; leave out every.");
+        }
+        const cron = request.cron.trim();
+        const at = matches(cron);
+        return at === undefined
+            ? reject(
+                  `invalid cron "${cron}"; use 5 fields that match some day, e.g. "0 9 * * 1-5" for weekdays at 9:00`,
+              )
+            : Result.ok({ name, prompt, at, cron });
     }
 
     const everyMs = request.every === undefined ? undefined : parseDelay(request.every);
@@ -82,11 +118,23 @@ export function planSchedule(
     if (everyMs !== undefined && everyMs < MIN_REPEAT_MS) {
         return reject("a repeating schedule must be at least 10s apart");
     }
-    if (taken.has(name)) {
-        return reject(`"${name}" already exists; cancel it first or pick another name.`);
+
+    if (request.at !== undefined) {
+        const [, day, time] = LOCAL_TIME.exec(request.at.trim()) ?? [];
+        const at = day === undefined || time === undefined ? undefined : matches(`${day}T${time}:00`);
+        return at === undefined
+            ? reject(`"${request.at}" is not a time still to come; use "YYYY-MM-DD HH:MM" on the user's clock`)
+            : Result.ok({ name, prompt, at, everyMs });
     }
 
-    return Result.ok({ name, prompt, delayMs, everyMs });
+    const delayMs = parseDelay(request.delay ?? "");
+    if (delayMs === undefined) {
+        return reject(`invalid delay "${request.delay ?? ""}"; use e.g. 30s, 2m, 1h`);
+    }
+    if (delayMs > MAX_DELAY_MS) {
+        return reject("delay is too long (max 30 days); use at for a later date");
+    }
+    return Result.ok({ name, prompt, at: now + delayMs, everyMs });
 }
 
 /** Cancel a schedule in the caller's commit. False when there is none by that name. */
@@ -124,7 +172,7 @@ export function createScheduler(timeZone?: string) {
 
             deliver: async (task, runtime, context) => {
                 const due = task.state.checkpoint.at;
-                const { name, prompt, everyMs } = task.input;
+                const { name, prompt, everyMs, cron } = task.input;
 
                 // A cancelled schedule's name may be reused; only the entry this task created counts.
                 const live = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items[name];
@@ -142,14 +190,16 @@ export function createScheduler(timeZone?: string) {
                 }
 
                 // Skip repeats missed while the process was down instead of firing them all.
-                const next = everyMs === undefined ? due : nextOccurrence(due, everyMs, runtime.now());
+                const now = Math.max(due, runtime.now());
+                const next =
+                    cron === undefined ? everyMs && nextOccurrence(due, everyMs, now) : nextCron(cron, now, timeZone);
                 await runtime.commit(async (tx) => {
                     const doc = await tx.doc(Schedules, runtime.conversationId);
                     const current = doc.items[name];
                     if (current?.taskId !== runtime.taskId) {
                         return { status: "terminal", outcome: { status: "aborted" } };
                     }
-                    if (everyMs === undefined) {
+                    if (next === undefined) {
                         delete doc.items[name];
                         return { status: "terminal", outcome: { status: "completed", result: null } };
                     }
@@ -165,19 +215,21 @@ export function createScheduler(timeZone?: string) {
     const scheduleTool = defineTool({
         name: "schedule",
         description:
-            'Durable timers for this chat. action=add (default): schedule({ name, prompt, delay, every? }) runs the prompt later; with every it repeats. action=cancel stops one by name, action=list shows them. Delays look like "30s", "2m", "1h". Survives restarts.',
+            'Durable timers for this chat. action=add (default) runs the prompt later. Say when with exactly one of: delay ("30s", "2m", "1h"), at ("2026-12-25 17:00"), or cron (5 fields, "0 9 * * 1-5" is weekdays at 9:00) for a repeating time of day. at and cron are on the user\'s clock. every ("15m") repeats a delay or at by a fixed interval. action=cancel stops one by name, action=list shows them. Survives restarts.',
         parameters: obj({
             action: opt(oneOf(["add", "list", "cancel"])),
             name: opt(str()),
             delay: opt(str()),
+            at: opt(str()),
             every: opt(str()),
+            cron: opt(str()),
             prompt: opt(str()),
         }),
         execute: async (args, api, callContext) => {
             const action = args.action ?? "add";
             const items = (await api.snapshot(Schedules, api.conversationId, callContext))?.items ?? {};
             if (action === "list") {
-                return toolResult(formatSchedules(scheduleInfos(items), api.now()));
+                return toolResult(formatSchedules(scheduleInfos(items), api.now(), timeZone));
             }
 
             const name = args.name?.trim();
@@ -190,15 +242,17 @@ export function createScheduler(timeZone?: string) {
                 return removed ? toolResult(`Cancelled ${name}.`) : toolResult(`No schedule named ${name}.`, true);
             }
 
-            const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)));
+            const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)), { now: api.now(), timeZone });
             if (planned.isErr()) {
                 return fromResult(planned);
             }
-            const { prompt, delayMs, everyMs } = planned.value;
+            const { prompt, at, everyMs, cron } = planned.value;
             // Stored values are strict JSON, where a present but undefined field is an error.
-            const repeat = everyMs === undefined ? {} : { everyMs };
+            const repeat = {
+                ...(everyMs === undefined ? null : { everyMs }),
+                ...(cron === undefined ? null : { cron }),
+            };
 
-            const at = api.now() + delayMs;
             await api.commit(async (tx) => {
                 const doc = await tx.doc(Schedules, api.conversationId);
                 // A concurrent add of the same name: refuse rather than orphan a sleeping task.
@@ -213,11 +267,8 @@ export function createScheduler(timeZone?: string) {
                 doc.items[name] = { taskId, prompt, ...repeat, nextAt: at };
             }, callContext);
 
-            return toolResult(
-                everyMs === undefined
-                    ? `Scheduled "${name}" in ${formatDuration(delayMs)}.`
-                    : `Scheduled "${name}" every ${formatDuration(everyMs)}, first in ${formatDuration(delayMs)}.`,
-            );
+            const info = { name, prompt, everyMs, cron, nextAt: at };
+            return toolResult(`Scheduled ${formatSchedules([info], api.now(), timeZone)}`);
         },
     });
 

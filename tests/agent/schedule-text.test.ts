@@ -66,6 +66,14 @@ describe("formatSchedules", () => {
         expect(text.split("\n")).toEqual(["joke: in 1m. tell me a joke", "later: in 1h, every 15m. check the build"]);
     });
 
+    test("shows the time on the user's clock and a cron pattern", () => {
+        const at = Date.parse("2026-12-25T03:30:00Z");
+        const item = { name: "news", prompt: "read it", nextAt: at, cron: "0 9 * * *" };
+        expect(formatSchedules([item], at - 3_600_000, "Asia/Kolkata")).toBe(
+            'news: in 1h (Fri 2026-12-25 09:00 Asia/Kolkata), repeats at "0 9 * * *". read it',
+        );
+    });
+
     test("marks an overdue schedule", () => {
         expect(formatSchedules([{ name: "x", prompt: "p", nextAt: now - 1 }], now)).toContain("due now");
     });

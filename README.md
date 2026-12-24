@@ -271,6 +271,10 @@ and cannot spawn workers of their own.
 process was down are skipped, not replayed. Delays look like `30s`, `2m`,
 `1h 30m` or `2d`, at most 30 days; repeats are at least 10 seconds apart.
 
+Instead of `delay`, `at: "2026-12-25 17:00"` names a date and time, and
+`cron: "0 9 * * 1-5"` a repeating one (here weekdays at 9:00). Both are read in
+`TIMEZONE` and keep their hour when the clocks change.
+
 `/schedules` lists them and `/unschedule <name>` cancels one without a model
 turn. Cancelling deletes the schedule's entry; its sleeping task ends itself
 when it wakes, and a new schedule may reuse the name straight away.

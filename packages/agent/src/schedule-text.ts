@@ -1,3 +1,5 @@
+import { localTime } from "@eien/core";
+
 /** Delays, durations, and schedule listing shared by the tool and the bot commands. */
 
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -43,6 +45,8 @@ export interface ScheduleInfo {
     name: string;
     prompt: string;
     everyMs?: number;
+    /** Repeats at these times of day instead of at an interval. */
+    cron?: string;
     nextAt: number;
 }
 
@@ -53,8 +57,15 @@ function preview(prompt: string): string {
     return line.length > PREVIEW ? `${line.slice(0, PREVIEW - 1).trimEnd()}…` : line;
 }
 
-/** One line per schedule: `name: in 12m, every 15m. prompt preview`. */
-export function formatSchedules(items: Array<ScheduleInfo>, now: number): string {
+function repeats({ everyMs, cron }: ScheduleInfo): string {
+    if (cron !== undefined) {
+        return `, repeats at "${cron}"`;
+    }
+    return everyMs === undefined ? "" : `, every ${formatDuration(everyMs)}`;
+}
+
+/** One line per schedule: `name: in 12m (Fri 2026-12-25 09:00 Asia/Kolkata), every 15m. prompt preview`. */
+export function formatSchedules(items: ReadonlyArray<ScheduleInfo>, now: number, timeZone?: string): string {
     if (items.length === 0) {
         return "No schedules.";
     }
@@ -63,8 +74,8 @@ export function formatSchedules(items: Array<ScheduleInfo>, now: number): string
         .sort((a, b) => a.nextAt - b.nextAt)
         .map((item) => {
             const when = item.nextAt <= now ? "due now" : `in ${formatDuration(item.nextAt - now)}`;
-            const every = item.everyMs === undefined ? "" : `, every ${formatDuration(item.everyMs)}`;
-            return `${item.name}: ${when}${every}. ${preview(item.prompt)}`;
+            const clock = timeZone === undefined ? "" : ` (${localTime(item.nextAt, timeZone)})`;
+            return `${item.name}: ${when}${clock}${repeats(item)}. ${preview(item.prompt)}`;
         })
         .join("\n");
 }

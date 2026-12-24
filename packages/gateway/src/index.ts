@@ -159,7 +159,7 @@ async function main(): Promise<void> {
                 );
             }
             case "schedules":
-                return reply(event, formatSchedules(await runtime.schedules(from), Date.now()));
+                return reply(event, formatSchedules(await runtime.schedules(from), Date.now(), env.TIMEZONE));
             case "unschedule": {
                 // Names may contain spaces, as in "daily report".
                 const target = args.join(" ");
