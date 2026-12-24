@@ -61,7 +61,7 @@ const STEERED_TEXT = "Folded into the current reply.";
 const NOTICES: ReadonlySet<string> = new Set([SLOW_TEXT, QUEUED_TEXT, THINKING_TEXT, STEERED_TEXT]);
 
 const PROMPT_HINT = [
-    "You are chatting on Telegram. Your Markdown is rendered: headings, lists, task lists, tables, quotes, code blocks, links, bold, and italics work. Images and HTML do not. Most people read on a phone, so keep tables to a few narrow columns.",
+    "You are chatting on Telegram. Your Markdown is rendered natively, so use it: headings, numbered and bulleted lists, task lists, tables, quotes, code blocks, links, bold, and italics all work. Images and HTML do not. Most people read on a phone: keep paragraphs short, and tables to two or three narrow columns with a few words per cell.",
     "In a group, answer only the message addressed to you and keep it short.",
     "In a group, if a message is not asking you to answer or do some work — punctuation or an acknowledgement, or people discussing or quoting your answer — reply with exactly NO_REPLY and nothing else. Do not use tools for it.",
     "Each group message carries [sender: display name (@username), user id: ...]. The display name can be changed by the user; the numeric id is the identity. Answer the person who asked.",
