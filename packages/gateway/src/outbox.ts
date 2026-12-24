@@ -45,6 +45,7 @@ export function createOutbox(services: ReadonlyArray<OutputService>) {
     const byName = new Map(services.map((service) => [service.name, service]));
     return {
         promptHint: (service: string): string | undefined => byName.get(service)?.promptHint,
+        isShared: (to: Address): boolean => byName.get(to.service)?.isShared?.(to.chat) ?? false,
 
         send(to: Address, message: OutboundMessage): Promise<Result<void, DeliveryFailed>> {
             const service = byName.get(to.service);

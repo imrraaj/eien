@@ -21,6 +21,7 @@ import type { WebOptions } from "./web.ts";
 import { Chats, Delivery } from "./chats.ts";
 import { answerText, callsTools, wasAborted } from "./entries.ts";
 import { MemoryStore, createMemoryTools } from "./memory.ts";
+import type { MemoryFor } from "./memory.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
 import { Schedules, createScheduler, removeSchedule, scheduleInfos } from "./schedules.ts";
 import { createSubagentExtension, subagentsOf, workerInstructions } from "./subagents.ts";
@@ -43,8 +44,8 @@ export interface RuntimeOptions {
     sandbox: Sandbox;
     web: WebOptions;
     outbox: Outbox;
-    /** Durable control-plane memory; defaults to memory.md next to the SQLite file. */
-    memory?: MemoryStore;
+    /** Durable control-plane memory of each chat; defaults to one memory.md next to the SQLite file. */
+    memory?: MemoryFor;
     /** System prompt for chats on a service, given the current memory contents. */
     instructions: (service: string, memory: string) => string;
     /** What subagents are told about their environment, after their role. */
@@ -117,11 +118,12 @@ function attributed(text: string, author?: Author): string {
 
 export async function createAgentRuntime(options: RuntimeOptions): Promise<AgentRuntime> {
     const { sandbox, outbox, timeZone, log } = options;
-    const memory = options.memory ?? new MemoryStore(join(dirname(options.storagePath), "memory.md"));
+    const defaultMemory = new MemoryStore(join(dirname(options.storagePath), "memory.md"));
+    const memoryFor = options.memory ?? (() => defaultMemory);
 
-    /** Current memory for the system prompt; a read failure degrades to no injected memory. */
-    async function memoryForPrompt(): Promise<string> {
-        const read = await memory.read();
+    /** The chat's memory for its system prompt; a read failure degrades to no injected memory. */
+    async function memoryForPrompt(chat: Address): Promise<string> {
+        const read = await memoryFor(chat).read();
         if (read.isErr()) {
             log.warn("could not read memory for the prompt", { error: read.error });
             return "";
@@ -208,11 +210,31 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         );
     }
 
+    /** The memory of the chat a conversation works for: its own, or for a subagent that of its parent. */
+    async function memoryOf(conversationId: ConversationId): Promise<MemoryStore> {
+        const own = addresses.get(conversationId);
+        if (own) {
+            return memoryFor(own);
+        }
+        const parent = await harness.commit(async (tx) => {
+            for (const [id, chat] of addresses) {
+                if ((await subagentsOf(tx, id)).some(([, worker]) => worker === conversationId)) {
+                    return chat;
+                }
+            }
+            return undefined;
+        }, CHORD);
+        if (!parent) {
+            throw new Error("this conversation belongs to no chat, so it has no memory");
+        }
+        return memoryFor(parent);
+    }
+
     const scheduler = createScheduler(timeZone);
     const toolsExtension = defineExtension({
         name: "eien-tools",
         tasks: [scheduler.task],
-        tools: [...createWorkTools(sandbox, options.web, deliverFile), ...createMemoryTools(memory), scheduler.tool],
+        tools: [...createWorkTools(sandbox, options.web, deliverFile), ...createMemoryTools(memoryOf), scheduler.tool],
     });
     const workerManual = options.workerManual ?? "";
     const subagentExtension = createSubagentExtension(workerManual);
@@ -244,8 +266,8 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         }) satisfies AgentChange;
 
     /** Conversations keep the settings they were created with; bring them up to date after a config change. */
-    async function syncAgent(conversation: Conversation, service: string, memoryText: string): Promise<void> {
-        const want = agentFor(service, memoryText);
+    async function syncAgent(conversation: Conversation, to: Address): Promise<void> {
+        const want = agentFor(to.service, await memoryForPrompt(to));
         const have = await conversation.agent(CHORD);
         const stale =
             have.model?.provider !== want.model.provider ||
@@ -339,17 +361,18 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         });
     }
 
-    async function attach(conversation: Conversation, to: Address, memoryText: string): Promise<Conversation> {
+    async function attach(conversation: Conversation, to: Address): Promise<Conversation> {
         addresses.set(conversation.id, to);
-        await syncAgent(conversation, to.service, memoryText);
+        await syncAgent(conversation, to);
         await syncWorkers(conversation);
         await deliverAnswers(conversation, to);
         return conversation;
     }
 
     /** The chat's conversation, created and mapped in one commit the first time the chat speaks. */
-    async function openOrCreate(to: Address, memoryText: string): Promise<Conversation> {
+    async function openOrCreate(to: Address): Promise<Conversation> {
         const key = addressKey(to);
+        const memoryText = await memoryForPrompt(to);
         const id = await harness.commit(async (tx) => {
             const chats = await tx.doc(Chats);
             const known = chats.conversations[key];
@@ -368,15 +391,15 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         if (!conversation) {
             throw new Error(`conversation ${id} for ${key} is missing`);
         }
-        return attach(conversation, to, memoryText);
+        return attach(conversation, to);
     }
 
     /** One open per chat, even when messages race in before the first open finishes. */
-    function conversationFor(to: Address, memoryText: string): Promise<Conversation> {
+    function conversationFor(to: Address): Promise<Conversation> {
         const key = addressKey(to);
         let conversation = conversations.get(key);
         if (!conversation) {
-            conversation = openOrCreate(to, memoryText);
+            conversation = openOrCreate(to);
             conversations.set(key, conversation);
             conversation.catch(() => conversations.delete(key));
         }
@@ -426,12 +449,11 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
 
     // Reattach every known chat, then let work the last process left run again.
     const known = await harness.commit(async (tx) => Object.entries((await tx.doc(Chats)).conversations), CHORD);
-    const bootMemory = await memoryForPrompt();
     for (const [key, id] of known) {
         const to = parseAddressKey(key);
         const conversation = to && (await harness.conversation(id, CHORD));
         if (to && conversation) {
-            conversations.set(key, attach(conversation, to, bootMemory));
+            conversations.set(key, attach(conversation, to));
         }
     }
     await Promise.all(conversations.values());
@@ -446,9 +468,8 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             }
             const message = attributed(stored.value, author);
             const content = timeZone ? `[sent: ${localTime(Date.now(), timeZone)}]\n\n${message}` : message;
-            const memoryText = await memoryForPrompt();
-            const conversation = await conversationFor(from, memoryText);
-            await syncAgent(conversation, from.service, memoryText);
+            const conversation = await conversationFor(from);
+            await syncAgent(conversation, from);
             const admitted = await conversation.commit(async (tx) => {
                 const busy = (await tx.doc(LiveDoc, conversation.id)).run !== undefined;
                 const id = await conversation.submit(tx, {
@@ -476,7 +497,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         },
 
         async reset(chat) {
-            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const conversation = await conversationFor(chat);
             const afterRun = await conversation.commit(
                 async (tx) => (await tx.doc(LiveDoc, conversation.id)).run !== undefined,
                 CHORD,
@@ -486,7 +507,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         },
 
         async stop(chat) {
-            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const conversation = await conversationFor(chat);
             const busy = await conversation.commit(async (tx) => {
                 const ids = [conversation.id, ...(await subagentsOf(tx, conversation.id)).map(([, id]) => id)];
                 const running: Array<ConversationId> = [];
@@ -506,13 +527,12 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
 
         async setModel(model) {
             currentModel = model;
-            const memoryText = await memoryForPrompt();
             await Promise.all(
                 [...conversations.values()].map(async (pending) => {
                     const conversation = await pending;
                     const to = addresses.get(conversation.id);
                     if (to !== undefined) {
-                        await syncAgent(conversation, to.service, memoryText);
+                        await syncAgent(conversation, to);
                     }
                     await syncWorkers(conversation);
                 }),
@@ -520,7 +540,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         },
 
         async schedules(chat) {
-            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const conversation = await conversationFor(chat);
             // Copy inside the commit: document drafts die once it settles.
             return conversation.commit(
                 async (tx) => scheduleInfos((await tx.doc(Schedules, conversation.id)).items),
@@ -529,7 +549,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         },
 
         async cancelSchedule(chat, name) {
-            const conversation = await conversationFor(chat, await memoryForPrompt());
+            const conversation = await conversationFor(chat);
             return conversation.commit((tx) => removeSchedule(tx, conversation.id, name), CHORD);
         },
 

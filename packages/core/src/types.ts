@@ -104,5 +104,7 @@ export interface OutputService {
     readonly name: string;
     /** Guidance added to the system prompt for chats on this service, such as formatting rules. */
     readonly promptHint?: string;
+    /** Whether several people read the chat, such as a group. When absent, every chat is private. */
+    isShared?(chat: string): boolean;
     send(chat: string, message: OutboundMessage): Promise<Result<void, DeliveryFailed>>;
 }

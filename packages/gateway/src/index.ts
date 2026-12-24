@@ -1,9 +1,9 @@
 import {
-    MemoryStore,
     buildInstructions,
     createAgentRuntime,
     formatSchedules,
     loadSoul,
+    memoryPerChat,
     operatingManual,
 } from "@eien/agent";
 import { createLogger, loadEnv } from "@eien/core";
@@ -66,7 +66,6 @@ async function main(): Promise<void> {
         log: log.child({ sandbox: env.SANDBOX_DRIVER }),
     });
     const storagePath = `${env.STATE_DIR}/eien.sqlite`;
-    const memory = new MemoryStore(resolve(env.MEMORY_PATH ?? join(env.STATE_DIR, "memory.md")), env.MEMORY_MAX_BYTES);
     const manual = operatingManual(sandbox.name, sandbox.root, sandbox.manual);
     const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${manual}`;
 
@@ -85,6 +84,8 @@ async function main(): Promise<void> {
         }),
     ];
     const outputs = createOutbox(services);
+    const memoryPath = resolve(env.MEMORY_PATH ?? join(env.STATE_DIR, "memory.md"));
+    const memory = memoryPerChat(memoryPath, outputs.isShared, env.MEMORY_MAX_BYTES);
 
     const runtime = await createAgentRuntime({
         storagePath,
@@ -192,7 +193,7 @@ async function main(): Promise<void> {
                         `model: ${llm.selection.ref}`,
                         `max turns/run: ${env.MAX_AGENT_STEPS}`,
                         `storage: ${storagePath}`,
-                        `memory: ${memory.path}`,
+                        `memory: ${memory(from).path}`,
                     ].join("\n"),
                 );
             default:
@@ -265,7 +266,7 @@ async function main(): Promise<void> {
         model: llm.selection.ref,
         sandbox: `${sandbox.driver} (${sandbox.name})`,
         storage: storagePath,
-        memory: memory.path,
+        memory: memoryPath,
     });
 }
 

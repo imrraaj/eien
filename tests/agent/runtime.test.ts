@@ -6,12 +6,12 @@ import type { Address, OutboundMessage } from "../../packages/core/src/index.ts"
 import { createModelsRegistry, createLlm } from "../../packages/llm/src/index.ts";
 import type { Sandbox } from "../../packages/sandbox/src/index.ts";
 import { createLogger, loadEnv } from "../../packages/core/src/index.ts";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentRuntime } from "../../packages/agent/src/runtime.ts";
 import type { AgentRuntime } from "../../packages/agent/src/runtime.ts";
-import { MemoryStore } from "../../packages/agent/src/memory.ts";
+import { MemoryStore, memoryPerChat } from "../../packages/agent/src/memory.ts";
 
 const chunk = (delta: object, finish: string | null) =>
     `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -30,7 +30,9 @@ function fakeModelServer() {
             }
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
             const order =
-                typeof last?.content !== "string" ? undefined : /(?:^|\n)(spawn|send|remind) (\w+)$/.exec(last.content);
+                typeof last?.content !== "string"
+                    ? undefined
+                    : /(?:^|\n)(spawn|send|remind|note) (\w+)$/.exec(last.content);
             const isFirstTurn = body.messages.at(-1)?.role === "user";
             const toolCall = order &&
                 isFirstTurn && {
@@ -41,15 +43,20 @@ function fakeModelServer() {
                             id: `call-${requests.length}`,
                             type: "function",
                             function: {
-                                name: order[1] === "remind" ? "schedule" : "subagent",
+                                name: { remind: "schedule", note: "memory_write" }[order[1] ?? ""] ?? "subagent",
                                 arguments:
-                                    order[1] === "remind"
-                                        ? JSON.stringify({ name: order[2], prompt: "drink it", delay: "1s" })
-                                        : JSON.stringify({
-                                              action: order[1],
-                                              name: order[2],
-                                              message: order[2] === "slowpoke" ? "slow question" : "worker task",
-                                          }),
+                                    order[1] === "note"
+                                        ? JSON.stringify({ content: order[2] })
+                                        : order[1] === "remind"
+                                          ? JSON.stringify({ name: order[2], prompt: "drink it", delay: "1s" })
+                                          : JSON.stringify({
+                                                action: order[1],
+                                                name: order[2],
+                                                message:
+                                                    { slowpoke: "slow question", scribe: "note parrot" }[
+                                                        order[2] ?? ""
+                                                    ] ?? "worker task",
+                                            }),
                             },
                         },
                     ],
@@ -120,6 +127,8 @@ describe("agent runtime", () => {
         await rm(dir, { recursive: true, force: true });
     });
 
+    const systemPrompt = () => String(model.requests.at(-1)?.messages[0]?.content);
+
     async function open(
         outbox: ReturnType<typeof recordingOutbox>["outbox"],
         memoryPath?: string,
@@ -140,7 +149,7 @@ describe("agent runtime", () => {
             sandbox,
             web: { mcpUrl: "http://localhost:1" },
             outbox,
-            memory: memoryPath ? new MemoryStore(memoryPath) : undefined,
+            memory: memoryPath ? memoryPerChat(memoryPath, (to) => to.chat.startsWith("-")) : undefined,
             instructions: (service, memoryText) =>
                 `test prompt for ${service}${memoryText ? `\n\n<memory>${memoryText}</memory>` : ""}`,
             timeZone,
@@ -423,6 +432,28 @@ describe("agent runtime", () => {
         expect(system).not.toContain("likes Bun");
 
         await runtime.close();
+    });
+
+    test("a group has a memory of its own, which its subagents use too", async () => {
+        const memoryPath = join(dir, "private", "memory.md");
+        await new MemoryStore(memoryPath).write("private secret");
+        const group: Address = { service: "test", chat: "-5" };
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, memoryPath, join(dir, "groups.sqlite"));
+
+        await runtime.prompt(group, "note lunch", "group-1");
+        await out.until((message) => message.kind === "text" && message.request === "group-1");
+        expect(systemPrompt()).not.toContain("private secret");
+        await runtime.prompt(group, "spawn scribe", "group-2");
+        await out.until((message) => message.kind === "text" && message.text.includes("[subagent scribe finished]"));
+        await runtime.prompt(chat, "hello", "private-1");
+        await out.until((message) => message.kind === "text" && message.request === "private-1");
+        expect(systemPrompt()).toContain("private secret");
+        expect(systemPrompt()).not.toContain("lunch");
+        await runtime.close();
+
+        expect(await readFile(join(dir, "private", "memory", "test--5.md"), "utf8")).toBe("lunch\nparrot");
+        expect(await readFile(memoryPath, "utf8")).toBe("private secret");
     });
 
     test("prefixes a shared-chat message with its sender", async () => {

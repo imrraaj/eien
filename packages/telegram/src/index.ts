@@ -101,6 +101,9 @@ const addressOf = (ctx: Context): Address => ({ service: "telegram", chat: chatO
 const groupAuthor = (ctx: Context): Author | undefined =>
     ctx.chat?.type === "private" || !ctx.from ? undefined : authorFrom(ctx.from);
 
+/** Groups and channels have negative ids. */
+const isShared = (chat: string) => chat.startsWith("-");
+
 /** Long texts are joined per chat and sender. */
 const splitKey = (ctx: Context) => `${ctx.chat?.id}:${ctx.from?.id}`;
 
@@ -647,6 +650,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     return {
         name: "telegram",
         promptHint: PROMPT_HINT,
+        isShared,
 
         start(next) {
             sink = next;

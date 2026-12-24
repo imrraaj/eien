@@ -104,7 +104,7 @@ Tracked examples are `.env.example` and the `.env.example` in each folder of
 | Variable                     | Default                | Purpose                                               |
 | ---------------------------- | ---------------------- | ----------------------------------------------------- |
 | `STATE_DIR`                  | `state`                | holds `eien.sqlite`                                   |
-| `MEMORY_PATH`                | `$STATE_DIR/memory.md` | control-plane memory file                             |
+| `MEMORY_PATH`                | `$STATE_DIR/memory.md` | memory file of private chats                          |
 | `MEMORY_MAX_BYTES`           | `65536`                | memory file cap                                       |
 | `MAX_AGENT_STEPS`            | `100`                  | model turns per run (hard cap 100)                    |
 | `SOUL_PATH`                  | `prompts/SOUL.md`      | persona file                                          |
@@ -127,8 +127,8 @@ and user IDs.
 **Users.** `ALLOWED_TELEGRAM_USER_IDS` accepts several numeric Telegram user IDs;
 anyone else is ignored. Each private chat has its own conversation, so two
 people messaging the bot privately get separate threads. A group shares one
-conversation. Everyone still shares the sandbox, `/work`, memory file, model
-selection, and limits.
+conversation and has its own memory; private chats share one. Everyone still
+shares the sandbox, `/work`, model selection, and limits.
 
 **Groups.** The bot answers when named (`eien` or `eienbot` anywhere in the
 message), mentioned (`@yourbot ...`), replied to, and for commands. Names are
@@ -219,14 +219,16 @@ Web and repo content is treated as untrusted data by the prompt.
 
 ### Memory
 
-Persistent memory is a single file on the control plane, outside the sandbox.
-The model reaches it only through three tools:
+Persistent memory is a file on the control plane, outside the sandbox. Private
+chats share one, and each group has its own, so nothing noted in private comes up
+in a group. The model reaches the chat's file only through three tools:
 
 - `memory_read` returns the file.
 - `memory_write` appends by default, or rewrites the whole file with `mode: "replace"`.
 - `memory_replace` updates exactly one matching block, without rewriting everything.
 
-The file defaults to `$STATE_DIR/memory.md` (`MEMORY_PATH` overrides it) and is
+The private file defaults to `$STATE_DIR/memory.md` (`MEMORY_PATH` overrides it),
+groups' files are in `memory/` next to it, and each is
 capped at `MEMORY_MAX_BYTES` (64 KiB by default). Its current contents are also
 injected into the system prompt, up to 8 KiB, so a normal task usually does not
 need a separate read; `memory_read` returns the exact full file when the
