@@ -1,3 +1,5 @@
+<img src="assets/logo-red.svg" alt="eien logo: the character 永, eternity" width="96">
+
 # eien: always-on coding agent
 
 A personal coding agent you talk to over Telegram. The agent
