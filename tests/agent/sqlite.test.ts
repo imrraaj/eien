@@ -4,11 +4,11 @@ import { registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openSqliteStorage } from "../../packages/agent/src/sqlite.ts";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-registerStorageConformance({ describe, expect, it }, "bun:sqlite storage", async (use) => {
+registerStorageConformance({ describe, expect, it }, "SQLite storage", async (use) => {
     const dir = await mkdtemp(join(tmpdir(), "eien-sqlite-"));
-    const storage = await openSqliteStorage(join(dir, "test.sqlite"));
+    const storage = await openNodeSqliteStorage(join(dir, "test.sqlite"));
     try {
         await use(storage);
     } finally {

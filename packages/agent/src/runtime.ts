@@ -14,6 +14,7 @@ import {
     type SubmissionId,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
     addressKey,
     localTime,
@@ -35,7 +36,6 @@ import { answerText, callsTools, wasAborted } from "./entries.ts";
 import { MemoryStore, createMemoryTools } from "./memory.ts";
 import type { ScheduleInfo } from "./schedule-text.ts";
 import { Schedules, createScheduler, removeSchedule, scheduleInfos } from "./schedules.ts";
-import { openSqliteStorage } from "./sqlite.ts";
 import { createSubagentExtension, subagentsOf, workerInstructions } from "./subagents.ts";
 import { createWorkTools } from "./tools.ts";
 import { NoChat, exportFile, intake } from "./transfer.ts";
@@ -210,7 +210,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     registry.install(subagentExtension);
 
     const harness = await Harness.open(
-        await openSqliteStorage(options.storagePath),
+        await openNodeSqliteStorage(options.storagePath),
         { models: options.models, registry, onReport: (report) => log.error("durable report", { report }) },
         CHORD,
     );

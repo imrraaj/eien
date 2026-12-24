@@ -297,7 +297,7 @@ SANDBOX_DRIVER=myservice
 ```
 packages/core/        service contracts, env schema, logger, formatting
 prompts/              persona and system-prompt source files (SOUL.md)
-packages/agent/       durable runtime, tools, file handling, schedules, subagents, SQLite adapter
+packages/agent/       durable runtime, tools, file handling, schedules, subagents
 packages/telegram/    Telegram input + output service
 packages/gateway/     composition root, commands, and the outbox
 packages/llm/         pi-ai model registry for an OpenAI-compatible endpoint
@@ -330,6 +330,6 @@ deploy/               systemd setup and teardown, server runbook
 bun run check    # tsc --noEmit + bun test
 ```
 
-The suite includes pi-durable's storage conformance tests for the SQLite adapter
+The suite includes pi-durable's storage conformance tests for SQLite under Bun
 and an end-to-end runtime test against a fake model server, covering restarts
 and duplicate requests.
