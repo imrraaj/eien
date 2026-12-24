@@ -87,6 +87,10 @@ remembers the choice across restarts (a new message confirms it).
 unambiguous; otherwise use `provider/model-id`. Edit `state/models.json` and
 restart to add providers, models, or keys.
 
+Give a model that can look at pictures `"input": ["text", "image"]`; photos and
+images you send then reach it directly. Without it a model is treated as text
+only and gets just the path of the file in the sandbox.
+
 ## Environment
 
 Validated by `packages/core/src/env.ts`; empty values count as unset. Secrets

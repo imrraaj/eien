@@ -10,6 +10,7 @@ import type {
     SubmissionId,
     Tx,
 } from "@earendil-works/pi-durable";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { addressKey, localTime, parseAddressKey } from "@eien/core";
 import type { Address, Attachment, Author, DeliveryFailed, Logger, OutboundMessage } from "@eien/core";
@@ -120,6 +121,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
     const { sandbox, outbox, timeZone, log } = options;
     const defaultMemory = new MemoryStore(join(dirname(options.storagePath), "memory.md"));
     const memoryFor = options.memory ?? (() => defaultMemory);
+    const images = await createNodePhotonImages();
 
     /** The chat's memory for its system prompt; a read failure degrades to no injected memory. */
     async function memoryForPrompt(chat: Address): Promise<string> {
@@ -462,12 +464,14 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
 
     return {
         async prompt(from, text, requestId, attachments = [], { steer = false, author } = {}) {
-            const stored = await intake(sandbox, text, attachments);
+            const stored = await intake(sandbox, text, attachments, images);
             if (stored.isErr()) {
                 return stored;
             }
-            const message = attributed(stored.value, author);
-            const content = timeZone ? `[sent: ${localTime(Date.now(), timeZone)}]\n\n${message}` : message;
+            const message = attributed(stored.value.text, author);
+            const said = timeZone ? `[sent: ${localTime(Date.now(), timeZone)}]\n\n${message}` : message;
+            const shown = stored.value.images;
+            const content = shown.length === 0 ? said : [{ type: "text" as const, text: said }, ...shown];
             const conversation = await conversationFor(from);
             await syncAgent(conversation, from);
             const admitted = await conversation.commit(async (tx) => {

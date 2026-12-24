@@ -12,6 +12,8 @@ export interface ModelConfig {
     contextWindow?: number;
     maxTokens?: number;
     reasoning?: boolean;
+    /** What the model accepts; text only when absent. */
+    input?: Array<"text" | "image">;
 }
 
 /** One OpenAI-compatible endpoint and the models it serves. */
@@ -51,6 +53,10 @@ const modelSchema = z.object({
     contextWindow: z.number().int().positive().optional(),
     maxTokens: z.number().int().positive().optional(),
     reasoning: z.boolean().optional(),
+    input: z
+        .array(z.enum(["text", "image"]))
+        .min(1)
+        .optional(),
 });
 
 const providerSchema = z.object({

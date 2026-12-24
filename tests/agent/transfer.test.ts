@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Result } from "better-result";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { DeliveryFailed } from "../../packages/core/src/index.ts";
 import type { OutboundMessage } from "../../packages/core/src/index.ts";
 import { exportFile, intake } from "../../packages/agent/src/transfer.ts";
@@ -30,6 +31,7 @@ function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: 
     };
 }
 
+const images = await createNodePhotonImages({ worker: false });
 const never = async () => Result.ok(undefined);
 
 describe("exportFile", () => {
@@ -82,6 +84,9 @@ describe("exportFile", () => {
     });
 });
 
+/** A 1x1 PNG. */
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 describe("intake", () => {
     test("passes text through when there are no attachments", async () => {
         expect(
@@ -90,9 +95,10 @@ describe("intake", () => {
                     sandbox(() => run("")),
                     "hi",
                     [],
+                    images,
                 )
             ).unwrap(),
-        ).toBe("hi");
+        ).toEqual({ text: "hi", images: [] });
     });
 
     test("copies attachments, describes them, and deletes the host copies", async () => {
@@ -100,13 +106,28 @@ describe("intake", () => {
         await writeFile(local, "x");
         const box = sandbox(() => run(""));
         const message = (
-            await intake(box, "", [{ localPath: local, name: "a.txt", mime: "text/plain", size: 1 }])
+            await intake(box, "", [{ localPath: local, name: "a.txt", mime: "text/plain", size: 1 }], images)
         ).unwrap();
 
-        expect(message).toStartWith("The user sent this without instructions.");
-        expect(message).toContain("/work/uploads/");
+        expect(message.text).toStartWith("The user sent this without instructions.");
+        expect(message.text).toContain("/work/uploads/");
+        expect(message.images).toEqual([]);
         expect(box.copiedIn[0]).toEndWith("-a.txt");
         expect(existsSync(local)).toBe(false);
+    });
+
+    test("shows an image to the model as well, and only stores a broken one", async () => {
+        const good = join(tmpdir(), `eien-intake-${Date.now()}.png`);
+        const broken = join(tmpdir(), `eien-intake-broken-${Date.now()}.png`);
+        await writeFile(good, Buffer.from(PIXEL, "base64"));
+        await writeFile(broken, "not a picture");
+        const box = sandbox(() => run(""));
+        const files = [good, broken].map((localPath) => ({ localPath, name: "a.png", mime: "image/png", size: 70 }));
+        const message = (await intake(box, "what is this?", files, images)).unwrap();
+
+        expect(message.images).toEqual([{ type: "image", data: PIXEL, mimeType: "image/png" }]);
+        expect(message.text.match(/attached file saved/g)).toHaveLength(2);
+        expect(box.copiedIn).toHaveLength(2);
     });
 
     test("reports a failed mkdir and still deletes the host copies", async () => {
@@ -116,6 +137,7 @@ describe("intake", () => {
             sandbox(() => run("read-only", 1)),
             "hi",
             [{ localPath: local, name: "a.txt", mime: "text/plain", size: 1 }],
+            images,
         );
         expect(result.isErr() && result.error._tag).toBe("CommandFailed");
         expect(existsSync(local)).toBe(false);

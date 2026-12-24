@@ -456,6 +456,41 @@ describe("agent runtime", () => {
         expect(await readFile(memoryPath, "utf8")).toBe("private secret");
     });
 
+    test("an attached image reaches a model that accepts images, and only such a model", async () => {
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        const baseUrl = `http://localhost:${model.server.port}/v1`;
+        const path = join(dir, "models-images.json");
+        const models = [{ id: "sees", input: ["text", "image"] }, { id: "blind" }];
+        await writeFile(path, JSON.stringify({ providers: { one: { baseUrl, apiKey: "x", models } } }));
+        const llm = createLlm(loadEnv({ MODELS_PATH: path, MODEL_SELECTION_PATH: join(dir, "images-model.json") }));
+        const out = recordingOutbox();
+        const runtime = await createAgentRuntime({
+            storagePath: join(dir, "images.sqlite"),
+            models: llm.models,
+            model: { provider: "one", modelId: "sees" },
+            maxTurns: 5,
+            sandbox,
+            web: { mcpUrl: "http://localhost:1" },
+            outbox: out.outbox,
+            instructions: () => "prompt",
+            log: createLogger({ level: "error" }),
+        });
+        const localPath = join(dir, "photo.png");
+        await writeFile(localPath, Buffer.from(png, "base64"));
+        const photo = { localPath, name: "photo.png", mime: "image/png", size: 70 };
+        await runtime.prompt(chat, "what is this?", "image-1", [photo]);
+        await out.until((message) => message.kind === "text" && message.request === "image-1");
+        const user = () => JSON.stringify(model.requests.at(-1)?.messages.find(({ role }) => role === "user")?.content);
+        expect(user()).toContain(`data:image/png;base64,${png}`);
+        expect(user()).toContain("/work/uploads/");
+
+        await runtime.setModel({ provider: "one", modelId: "blind" });
+        await runtime.prompt(chat, "and now?", "image-2");
+        await out.until((message) => message.kind === "text" && message.request === "image-2");
+        expect(user()).not.toContain(png);
+        await runtime.close();
+    });
+
     test("prefixes a shared-chat message with its sender", async () => {
         const out = recordingOutbox();
         const runtime = await open(out.outbox, join(dir, "memory-author.md"));
