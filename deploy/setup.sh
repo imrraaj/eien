@@ -112,7 +112,7 @@ chmod 600 "$DATA_DIR/runtime.env"
 echo "==> writing /etc/systemd/system/$SERVICE.service"
 cat > "/etc/systemd/system/$SERVICE.service" <<EOF
 [Unit]
-Description=eien always-on coding agent
+Description=eien always-on personal agent
 After=network-online.target docker.service
 Wants=network-online.target
 

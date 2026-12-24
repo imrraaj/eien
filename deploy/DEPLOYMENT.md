@@ -241,7 +241,7 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
    chmod 600 /var/lib/eien/runtime.env
    cat > /etc/systemd/system/eien.service <<'EOS'
    [Unit]
-   Description=eien always-on coding agent
+   Description=eien always-on personal agent
    After=network-online.target snap.docker.dockerd.service
    Wants=network-online.target
    PartOf=snap.docker.dockerd.service
