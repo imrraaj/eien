@@ -1,4 +1,5 @@
-import { errorText, type Env } from "@eien/core";
+import { errorText, isNotFound } from "@eien/core";
+import type { Env } from "@eien/core";
 import { Result } from "better-result";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,7 +23,7 @@ export interface ProviderConfig {
     /** Environment variable read when `apiKey` is absent. */
     apiKeyEnv?: string;
     headers?: Record<string, string>;
-    models: ModelConfig[];
+    models: Array<ModelConfig>;
 }
 
 /** `models.json`: the provider catalog and the startup selection. */
@@ -78,18 +79,21 @@ export function selectionPath(env: Env): string {
     return env.MODEL_SELECTION_PATH ?? join(env.STATE_DIR, "model.json");
 }
 
+// oxlint-disable-next-line quality/no-unknown-returns -- both callers validate it with their own schema
 function readJson(path: string): unknown {
     let raw: string;
     try {
         raw = readFileSync(path, "utf8");
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw new Error(`Could not read ${path}: ${errorText(error)}`);
+        if (isNotFound(error)) {
+            return undefined;
+        }
+        throw new Error(`Could not read ${path}: ${errorText(error)}`, { cause: error });
     }
     try {
         return JSON.parse(raw);
     } catch (error) {
-        throw new Error(`${path} is not valid JSON: ${errorText(error)}`);
+        throw new Error(`${path} is not valid JSON: ${errorText(error)}`, { cause: error });
     }
 }
 
@@ -100,9 +104,13 @@ function formatIssues(path: string, error: z.ZodError): string {
 /** Read and validate `models.json`; undefined when the file does not exist. */
 export function loadModelsFile(path: string): ModelsFile | undefined {
     const raw = readJson(path);
-    if (raw === undefined) return undefined;
+    if (raw === undefined) {
+        return undefined;
+    }
     const parsed = modelsFileSchema.safeParse(raw);
-    if (!parsed.success) throw new Error(`Invalid model config in ${path}:\n${formatIssues(path, parsed.error)}`);
+    if (!parsed.success) {
+        throw new Error(`Invalid model config in ${path}:\n${formatIssues(path, parsed.error)}`);
+    }
     return parsed.data;
 }
 
@@ -135,12 +143,14 @@ export function refOf(provider: string, modelId: string): string {
  * `provider/model` ref, a bare model id, or a unique trailing segment (useful
  * for OpenRouter ids that already look like `vendor/model`).
  */
-export function resolveSelection(input: string, catalog: readonly ModelCatalogEntry[]): ModelSelection | undefined {
+export function resolveSelection(input: string, catalog: ReadonlyArray<ModelCatalogEntry>): ModelSelection | undefined {
     const wanted = input.trim();
-    if (wanted === "") return undefined;
+    if (wanted === "") {
+        return undefined;
+    }
 
     const matches = (test: (entry: ModelCatalogEntry) => boolean) => catalog.filter(test);
-    const pick = (found: ModelCatalogEntry[]) => {
+    const pick = (found: Array<ModelCatalogEntry>) => {
         const entry = found[0];
         return entry ? { provider: entry.provider, modelId: entry.modelId, ref: entry.ref } : undefined;
     };
@@ -155,7 +165,9 @@ export function resolveSelection(input: string, catalog: readonly ModelCatalogEn
         (entry: ModelCatalogEntry) => entry.ref.toLowerCase().endsWith(`/${lower}`),
     ]) {
         const found = matches(test);
-        if (found.length === 1) return pick(found);
+        if (found.length === 1) {
+            return pick(found);
+        }
         if (found.length > 1) {
             // Ambiguous shorthand: only an exact ref (handled above) disambiguates.
             return undefined;

@@ -16,7 +16,6 @@
         "noUnusedParameters": true,
         "skipLibCheck": true,
         "resolveJsonModule": true,
-        "baseUrl": ".",
         "paths": {
             "@eien/agent": ["./packages/agent/src/index.ts"],
             "@eien/core": ["./packages/core/src/index.ts"],

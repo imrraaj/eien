@@ -1,6 +1,6 @@
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { errorText } from "@eien/core";
+import { errorText, isNotFound } from "@eien/core";
 import { Result, TaggedError } from "better-result";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -31,8 +31,12 @@ export class MemoryEditRefused extends TaggedError("MemoryEditRefused")<{
 }> {}
 
 function appendContent(current: string, content: string): string {
-    if (current.length === 0) return content;
-    if (content.length === 0) return current;
+    if (current.length === 0) {
+        return content;
+    }
+    if (content.length === 0) {
+        return current;
+    }
     return current.endsWith("\n") ? `${current}${content}` : `${current}\n${content}`;
 }
 
@@ -48,8 +52,9 @@ export class MemoryStore {
     #tail: Promise<unknown> = Promise.resolve();
 
     constructor(path: string, limit: number = DEFAULT_MEMORY_LIMIT_BYTES) {
-        if (!Number.isInteger(limit) || limit <= 0)
+        if (!Number.isInteger(limit) || limit <= 0) {
             throw new Error(`memory limit must be a positive integer: ${limit}`);
+        }
         this.path = path;
         this.limit = limit;
     }
@@ -64,7 +69,9 @@ export class MemoryStore {
         try {
             return await readFile(this.path, "utf8");
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+            if (isNotFound(error)) {
+                return "";
+            }
             throw error;
         }
     }
@@ -82,7 +89,9 @@ export class MemoryStore {
 
     #tooLarge(content: string): MemoryFull | undefined {
         const size = Buffer.byteLength(content);
-        if (size <= this.limit) return undefined;
+        if (size <= this.limit) {
+            return undefined;
+        }
         return new MemoryFull({
             path: this.path,
             size,
@@ -120,15 +129,21 @@ export class MemoryStore {
     ): Promise<Result<string, MemoryFull | MemoryWriteFailed>> {
         return this.#serial(async () => {
             const loaded = await this.#load();
-            if (loaded.isErr()) return loaded;
+            if (loaded.isErr()) {
+                return loaded;
+            }
             const current = loaded.value;
 
             const next = mode === "replace" ? content : appendContent(current, content);
             const tooLarge = this.#tooLarge(next);
-            if (tooLarge) return Result.err(tooLarge);
+            if (tooLarge) {
+                return Result.err(tooLarge);
+            }
 
             const saved = await this.#save(next);
-            if (saved.isErr()) return saved;
+            if (saved.isErr()) {
+                return saved;
+            }
             return Result.ok(
                 `memory saved: ${Buffer.byteLength(content)} bytes written, ${Buffer.byteLength(next)}/${this.limit} bytes used`,
             );
@@ -152,7 +167,9 @@ export class MemoryStore {
             }
 
             const loaded = await this.#load();
-            if (loaded.isErr()) return loaded;
+            if (loaded.isErr()) {
+                return loaded;
+            }
             const current = loaded.value;
 
             const occurrences = current.split(oldText).length - 1;
@@ -179,10 +196,14 @@ export class MemoryStore {
             const line = current.slice(0, index).split("\n").length;
             const next = `${current.slice(0, index)}${newText}${current.slice(index + oldText.length)}`;
             const tooLarge = this.#tooLarge(next);
-            if (tooLarge) return Result.err(tooLarge);
+            if (tooLarge) {
+                return Result.err(tooLarge);
+            }
 
             const saved = await this.#save(next);
-            if (saved.isErr()) return saved;
+            if (saved.isErr()) {
+                return saved;
+            }
             return Result.ok(`memory updated at ${this.path}:${line}`);
         });
     }

@@ -1,15 +1,10 @@
-import {
-    defineDoc,
-    defineTask,
-    defineTool,
-    type ConversationId,
-    type TaskId,
-    type Tx,
-} from "@earendil-works/pi-durable";
+import { defineDoc, defineTask, defineTool } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId, Tx } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { localTime } from "@eien/core";
 import { Result, TaggedError } from "better-result";
-import { formatDuration, formatSchedules, parseDelay, type ScheduleInfo } from "./schedule-text.ts";
+import { formatDuration, formatSchedules, parseDelay } from "./schedule-text.ts";
+import type { ScheduleInfo } from "./schedule-text.ts";
 import { fromResult, toolResult } from "./tool-result.ts";
 
 const MAX_DELAY_MS = 30 * 86_400_000;
@@ -35,7 +30,7 @@ export function nextOccurrence(due: number, everyMs: number, now: number): numbe
     return due + everyMs * Math.max(1, Math.floor((now - due) / everyMs) + 1);
 }
 
-export function scheduleInfos(items: Readonly<Record<string, ScheduleEntry>>): ScheduleInfo[] {
+export function scheduleInfos(items: Readonly<Record<string, ScheduleEntry>>): Array<ScheduleInfo> {
     return Object.entries(items).map(([name, item]) => ({
         name,
         prompt: item.prompt,
@@ -69,18 +64,27 @@ export function planSchedule(
     const reject = (message: string) => Result.err(new ScheduleRejected({ message }));
     const { name, prompt } = request;
 
-    if (!prompt?.trim()) return reject("add needs a prompt.");
+    if (!prompt?.trim()) {
+        return reject("add needs a prompt.");
+    }
     const delayMs = parseDelay(request.delay ?? "");
-    if (delayMs === undefined) return reject(`invalid delay "${request.delay ?? ""}"; use e.g. 30s, 2m, 1h`);
-    if (delayMs > MAX_DELAY_MS) return reject("delay is too long (max 30 days)");
+    if (delayMs === undefined) {
+        return reject(`invalid delay "${request.delay ?? ""}"; use e.g. 30s, 2m, 1h`);
+    }
+    if (delayMs > MAX_DELAY_MS) {
+        return reject("delay is too long (max 30 days)");
+    }
 
     const everyMs = request.every === undefined ? undefined : parseDelay(request.every);
     if (request.every !== undefined && everyMs === undefined) {
         return reject(`invalid repeat "${request.every}"; use e.g. 15m, 1h`);
     }
-    if (everyMs !== undefined && everyMs < MIN_REPEAT_MS)
+    if (everyMs !== undefined && everyMs < MIN_REPEAT_MS) {
         return reject("a repeating schedule must be at least 10s apart");
-    if (taken.has(name)) return reject(`"${name}" already exists; cancel it first or pick another name.`);
+    }
+    if (taken.has(name)) {
+        return reject(`"${name}" already exists; cancel it first or pick another name.`);
+    }
 
     return Result.ok({ name, prompt, delayMs, everyMs });
 }
@@ -88,7 +92,9 @@ export function planSchedule(
 /** Cancel a schedule in the caller's commit. False when there is none by that name. */
 export async function removeSchedule(tx: Tx, conversationId: ConversationId, name: string): Promise<boolean> {
     const doc = await tx.doc(Schedules, conversationId);
-    if (!Object.hasOwn(doc.items, name)) return false;
+    if (!Object.hasOwn(doc.items, name)) {
+        return false;
+    }
     delete doc.items[name];
     return true;
 }
@@ -140,8 +146,9 @@ export function createScheduler(timeZone?: string) {
                 await runtime.commit(async (tx) => {
                     const doc = await tx.doc(Schedules, runtime.conversationId);
                     const current = doc.items[name];
-                    if (current?.taskId !== runtime.taskId)
+                    if (current?.taskId !== runtime.taskId) {
                         return { status: "terminal", outcome: { status: "aborted" } };
+                    }
                     if (everyMs === undefined) {
                         delete doc.items[name];
                         return { status: "terminal", outcome: { status: "completed", result: null } };
@@ -169,10 +176,14 @@ export function createScheduler(timeZone?: string) {
         execute: async (args, api, callContext) => {
             const action = args.action ?? "add";
             const items = (await api.snapshot(Schedules, api.conversationId, callContext))?.items ?? {};
-            if (action === "list") return toolResult(formatSchedules(scheduleInfos(items), api.now()));
+            if (action === "list") {
+                return toolResult(formatSchedules(scheduleInfos(items), api.now()));
+            }
 
             const name = args.name?.trim();
-            if (!name) return toolResult(`${action} needs a name.`, true);
+            if (!name) {
+                return toolResult(`${action} needs a name.`, true);
+            }
 
             if (action === "cancel") {
                 const removed = await api.commit((tx) => removeSchedule(tx, api.conversationId, name), callContext);
@@ -180,7 +191,9 @@ export function createScheduler(timeZone?: string) {
             }
 
             const planned = planSchedule({ ...args, name }, new Set(Object.keys(items)));
-            if (planned.isErr()) return fromResult(planned);
+            if (planned.isErr()) {
+                return fromResult(planned);
+            }
             const { prompt, delayMs, everyMs } = planned.value;
             // Stored values are strict JSON, where a present but undefined field is an error.
             const repeat = everyMs === undefined ? {} : { everyMs };
@@ -189,7 +202,9 @@ export function createScheduler(timeZone?: string) {
             await api.commit(async (tx) => {
                 const doc = await tx.doc(Schedules, api.conversationId);
                 // A concurrent add of the same name: refuse rather than orphan a sleeping task.
-                if (doc.items[name]) throw new Error(`schedule "${name}" already exists`);
+                if (doc.items[name]) {
+                    throw new Error(`schedule "${name}" already exists`);
+                }
                 const taskId = await tx.createTask(
                     Schedule,
                     { name, prompt, at, ...repeat },

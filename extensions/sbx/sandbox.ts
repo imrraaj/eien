@@ -1,12 +1,5 @@
-import {
-    AGENT_BROWSER_MANUAL,
-    copyOrThrow,
-    runProcess,
-    type CopyOptions,
-    type ExecOptions,
-    type ExecResult,
-    type SandboxBackend,
-} from "@eien/extensions";
+import { AGENT_BROWSER_MANUAL, copyOrThrow, runProcess } from "@eien/extensions";
+import type { CopyOptions, ExecOptions, ExecResult, SandboxBackend } from "@eien/extensions";
 
 /** What bootstrap.sh installs. */
 const TOOLCHAIN =
@@ -14,9 +7,11 @@ const TOOLCHAIN =
 const MANUAL = `${TOOLCHAIN}\n\n${AGENT_BROWSER_MANUAL}`;
 
 /** argv for `sbx exec`, ending with the remote shell command. Exported for tests. */
-export function sbxExecArgs(name: string, command: string, cwd?: string): string[] {
+export function sbxExecArgs(name: string, command: string, cwd?: string): Array<string> {
     const args = ["exec"];
-    if (cwd) args.push("-w", cwd);
+    if (cwd) {
+        args.push("-w", cwd);
+    }
     args.push(name, "bash", "-lc", command);
     return args;
 }

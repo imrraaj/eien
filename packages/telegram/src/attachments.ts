@@ -19,6 +19,9 @@ const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 /** Updates are handled one at a time, so a stalled download would hold up every chat. */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
+const fail = (message: string) => (cause: unknown) =>
+    new DownloadFailed({ message: `${message}: ${String(cause)}`, cause });
+
 interface FileRef {
     fileId: string;
     size?: number;
@@ -28,7 +31,7 @@ interface FileRef {
 
 function safeName(raw: string, fallback: string): string {
     const cleaned = raw
-        .replace(/[^A-Za-z0-9._-]+/g, "_")
+        .replaceAll(/[^A-Za-z0-9._-]+/g, "_")
         .replace(/^[._]+/, "")
         .slice(0, 120);
     return cleaned || fallback;
@@ -101,21 +104,25 @@ export function downloadAttachment(
 ): Promise<Result<Attachment | undefined, DownloadFailed>> {
     return Result.gen(async function* () {
         const ref = fileRef(message);
-        if (!ref) return Result.ok(undefined);
+        if (!ref) {
+            return Result.ok(undefined);
+        }
         if (ref.size !== undefined && ref.size > MAX_DOWNLOAD_BYTES) {
             yield* new DownloadFailed({ message: "Telegram only lets bots download files up to 20 MB" });
         }
 
-        const fail = (message: string) => (cause: unknown) =>
-            new DownloadFailed({ message: `${message}: ${String(cause)}`, cause });
         const signal = AbortSignal.timeout(timeoutMs);
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see ApiSignal
+        const apiSignal = signal as ApiSignal;
         const file = yield* Result.await(
             Result.tryPromise({
-                try: () => api.getFile(ref.fileId, signal as ApiSignal),
+                try: () => api.getFile(ref.fileId, apiSignal),
                 catch: fail("Telegram refused the file"),
             }),
         );
-        if (!file.file_path) yield* new DownloadFailed({ message: "Telegram did not return a file path" });
+        if (!file.file_path) {
+            yield* new DownloadFailed({ message: "Telegram did not return a file path" });
+        }
 
         const response = yield* Result.await(
             Result.tryPromise({
@@ -123,7 +130,9 @@ export function downloadAttachment(
                 catch: fail("download failed"),
             }),
         );
-        if (!response.ok) yield* new DownloadFailed({ message: `download failed (HTTP ${response.status})` });
+        if (!response.ok) {
+            yield* new DownloadFailed({ message: `download failed (HTTP ${response.status})` });
+        }
 
         const localPath = join(tmpdir(), `eien-in-${randomUUID()}-${ref.name}`);
         const size = yield* Result.await(

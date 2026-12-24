@@ -1,4 +1,5 @@
-import { DeliveryFailed, type Address, type OutboundMessage, type OutputService } from "@eien/core";
+import { DeliveryFailed } from "@eien/core";
+import type { Address, OutboundMessage, OutputService } from "@eien/core";
 import { Result } from "better-result";
 
 /** Fenced blocks (closed or running to the end) and inline code. */
@@ -13,11 +14,11 @@ export function scrubDashes(text: string): string {
     const scrub = (prose: string, start: number) =>
         prose
             // Prose right after inline code continues its line.
-            .replace(OPENING_DASH, (match, lead: string, at: number) =>
+            .replaceAll(OPENING_DASH, (match, lead: string, at: number) =>
                 at > 0 || start === 0 || text[start - 1] === "\n" ? `${lead}- ` : match,
             )
-            .replace(CELL_DASH, "$1-")
-            .replace(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
+            .replaceAll(CELL_DASH, "$1-")
+            .replaceAll(/[ \t]*—[ \t]*|[ \t]+–[ \t]+/g, ", ");
     let scrubbed = "";
     let end = 0;
     for (const code of text.matchAll(CODE)) {
@@ -40,14 +41,16 @@ function styled(message: OutboundMessage): OutboundMessage {
 }
 
 /** Sends agent output to the service that owns the address, in house style. */
-export function createOutbox(services: readonly OutputService[]) {
+export function createOutbox(services: ReadonlyArray<OutputService>) {
     const byName = new Map(services.map((service) => [service.name, service]));
     return {
         promptHint: (service: string): string | undefined => byName.get(service)?.promptHint,
 
         send(to: Address, message: OutboundMessage): Promise<Result<void, DeliveryFailed>> {
             const service = byName.get(to.service);
-            if (service) return service.send(to.chat, styled(message));
+            if (service) {
+                return service.send(to.chat, styled(message));
+            }
             const missing = new DeliveryFailed({
                 service: to.service,
                 reason: "no_service",

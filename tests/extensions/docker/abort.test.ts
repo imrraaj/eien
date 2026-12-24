@@ -30,7 +30,9 @@ const alive = (pid: number) => {
 async function pidIn(file: string): Promise<number> {
     for (;;) {
         const pid = Number(await readFile(file, "utf8").catch(() => ""));
-        if (pid > 0) return pid;
+        if (pid > 0) {
+            return pid;
+        }
         await Bun.sleep(10);
     }
 }

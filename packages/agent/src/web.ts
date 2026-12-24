@@ -52,18 +52,24 @@ async function readRpcResponse(response: Response, id: number): Promise<Result<u
     }
 
     for (const line of (await response.text()).split(/\r?\n/)) {
-        if (!line.startsWith("data:")) continue;
+        if (!line.startsWith("data:")) {
+            continue;
+        }
         const data = line.slice(5).trim();
         // Keepalives and non-JSON frames are skipped.
         const parsed = RpcResponse.safeParse(Result.try(() => JSON.parse(data) as unknown).unwrapOr(undefined));
-        if (parsed.success && parsed.data.id === id) return unwrap(parsed.data, id);
+        if (parsed.success && parsed.data.id === id) {
+            return unwrap(parsed.data, id);
+        }
     }
     return Result.err(failed(`MCP returned no response for request ${id}`));
 }
 
 function toolText(result: unknown): Result<string, WebFailed> {
     const parsed = ToolCallResult.safeParse(result);
-    if (!parsed.success) return Result.err(failed("MCP returned an invalid result"));
+    if (!parsed.success) {
+        return Result.err(failed("MCP returned an invalid result"));
+    }
     const text = parsed.data.content
         .flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : []))
         .join("\n\n")
@@ -74,7 +80,9 @@ function toolText(result: unknown): Result<string, WebFailed> {
 }
 
 function truncate(text: string): string {
-    if (text.length <= MAX_RESULT_CHARS) return text;
+    if (text.length <= MAX_RESULT_CHARS) {
+        return text;
+    }
     return `${text.slice(0, MAX_RESULT_CHARS)}\n\n… [${text.length - MAX_RESULT_CHARS} characters truncated]`;
 }
 
@@ -102,8 +110,8 @@ export function createWebClient(options: WebOptions): WebClient {
     const headers = (sessionId?: string): Record<string, string> => ({
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
-        ...(sessionId ? { "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION } : {}),
-        ...(options.exaApiKey ? { "x-api-key": options.exaApiKey } : {}),
+        ...(sessionId ? { "mcp-session-id": sessionId, "mcp-protocol-version": PROTOCOL_VERSION } : null),
+        ...(options.exaApiKey ? { "x-api-key": options.exaApiKey } : null),
     });
 
     const post = (body: object, sessionId: string | undefined, timeoutMs: number) =>
@@ -139,7 +147,9 @@ export function createWebClient(options: WebOptions): WebClient {
                 );
             }
             const sessionId = response.headers.get("mcp-session-id");
-            if (!sessionId) return Result.err(failed("MCP server did not return a session id"));
+            if (!sessionId) {
+                return Result.err(failed("MCP server did not return a session id"));
+            }
             yield* Result.await(readRpcResponse(response, id));
 
             // Best-effort protocol notification; Exa accepts requests without it.
@@ -153,13 +163,19 @@ export function createWebClient(options: WebOptions): WebClient {
             const opening = initialize();
             session = opening;
             void opening.then((opened) => {
-                if (opened.isErr() && session === opening) session = undefined;
+                if (opened.isErr() && session === opening) {
+                    session = undefined;
+                }
             });
         }
         return session;
     }
 
-    const callTool = (name: string, args: Record<string, unknown>, retry = true): Promise<Result<string, WebFailed>> =>
+    const callTool = (
+        name: string,
+        args: Record<string, string | number | Array<string>>,
+        retry = true,
+    ): Promise<Result<string, WebFailed>> =>
         Result.gen(async function* () {
             const current = yield* Result.await(sessionId());
             const id = nextId++;
@@ -181,7 +197,9 @@ export function createWebClient(options: WebOptions): WebClient {
     return {
         search(rawQuery, requested = 5) {
             const query = rawQuery.trim();
-            if (!query) return Promise.resolve(Result.err(new InvalidWebInput({ message: "query must not be empty" })));
+            if (!query) {
+                return Promise.resolve(Result.err(new InvalidWebInput({ message: "query must not be empty" })));
+            }
             const numResults = Math.min(10, Math.max(1, Number.isFinite(requested) ? Math.trunc(requested) : 5));
             return callTool("web_search_exa", { query, numResults }).then(
                 Result.map((text: string) => truncate(text || "(no results)")),

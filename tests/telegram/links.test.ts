@@ -1,4 +1,6 @@
-import { GrammyError, type Api } from "grammy";
+/* oxlint-disable typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions -- fakes and request bodies only need the fields a test uses */
+import { GrammyError } from "grammy";
+import type { Api } from "grammy";
 import { describe, expect, test } from "bun:test";
 import { messageLinks, readLinkedMessage } from "../../packages/telegram/src/links.ts";
 
@@ -40,24 +42,26 @@ describe("messageLinks", () => {
     });
 });
 
+function apiFor(message: unknown, forwardError?: Error) {
+    const calls: Array<string> = [];
+    const api = {
+        forwardMessage: async (into: string, from: string, id: number) => {
+            calls.push(`forward ${into} ${from} ${id}`);
+            if (forwardError) {
+                throw forwardError;
+            }
+            return message;
+        },
+        deleteMessage: async (into: string, id: number) => {
+            calls.push(`delete ${into} ${id}`);
+            return true;
+        },
+    };
+    return { api: api as unknown as Api, calls };
+}
+
 describe("readLinkedMessage", () => {
     const link = { raw: "https://t.me/chan/5", chat: "@chan", messageId: 5 };
-
-    function apiFor(message: unknown, forwardError?: Error) {
-        const calls: string[] = [];
-        const api = {
-            forwardMessage: async (into: string, from: string, id: number) => {
-                calls.push(`forward ${into} ${from} ${id}`);
-                if (forwardError) throw forwardError;
-                return message;
-            },
-            deleteMessage: async (into: string, id: number) => {
-                calls.push(`delete ${into} ${id}`);
-                return true;
-            },
-        };
-        return { api: api as unknown as Api, calls };
-    }
 
     test("forwards, captures the channel post, and deletes the copy", async () => {
         const { api, calls } = apiFor({
@@ -71,7 +75,9 @@ describe("readLinkedMessage", () => {
             },
         });
         const read = await readLinkedMessage(api, link, "42", "token", undefined);
-        if (read.isErr()) throw read.error;
+        if (read.isErr()) {
+            throw read.error;
+        }
         expect(read.value.text).toBe("the post");
         expect(read.value.author).toEqual({ id: "-100", name: "Chan", username: "chan" });
         expect(calls).toEqual(["forward 42 @chan 5", "delete 42 77"]);
@@ -88,7 +94,9 @@ describe("readLinkedMessage", () => {
             ),
         );
         const read = await readLinkedMessage(api, link, "42", "token", undefined);
-        if (read.isOk()) throw new Error("expected a refusal");
+        if (read.isOk()) {
+            throw new Error("expected a refusal");
+        }
         expect(read.error.message).toContain("not found");
     });
 });

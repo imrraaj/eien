@@ -1,10 +1,13 @@
-import { formatBytes, type Attachment, type DeliveryFailed, type OutboundMessage } from "@eien/core";
-import { commandFailed, shellQuote, type CommandFailed, type Sandbox } from "@eien/sandbox";
+import { formatBytes } from "@eien/core";
+import type { Attachment, DeliveryFailed, OutboundMessage } from "@eien/core";
+import { commandFailed, shellQuote } from "@eien/sandbox";
+import type { CommandFailed, Sandbox } from "@eien/sandbox";
 import { Result, TaggedError } from "better-result";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { resolvePath, type InvalidPath } from "./files.ts";
+import { resolvePath } from "./files.ts";
+import type { InvalidPath } from "./files.ts";
 
 /** Moving files between the host and the sandbox, in both directions. */
 
@@ -20,7 +23,9 @@ async function statSandboxFile(
     remotePath: string,
 ): Promise<Result<{ type: string; size: number }, CommandFailed>> {
     const run = await sandbox.exec(`stat -Lc '%F|%s' -- ${shellQuote(remotePath)}`, { timeoutMs: 15_000 });
-    if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, `cannot stat ${remotePath}`));
+    if (run.exitCode !== 0) {
+        return Result.err(commandFailed(run.exitCode, run.output, `cannot stat ${remotePath}`));
+    }
 
     const [rawType, rawSize] = run.output.trim().split("|");
     const size = Number(rawSize);
@@ -42,15 +47,17 @@ async function makeSandboxDir(sandbox: Sandbox, dir: string): Promise<Result<voi
 export async function intake(
     sandbox: Sandbox,
     text: string,
-    attachments: readonly Attachment[],
+    attachments: ReadonlyArray<Attachment>,
 ): Promise<Result<string, CommandFailed>> {
-    if (attachments.length === 0) return Result.ok(text);
+    if (attachments.length === 0) {
+        return Result.ok(text);
+    }
     const dir = `${sandbox.root.replace(/\/+$/, "")}/uploads`;
 
     try {
         return await Result.gen(async function* () {
             yield* Result.await(makeSandboxDir(sandbox, dir));
-            const notes: string[] = [];
+            const notes: Array<string> = [];
             for (const [index, file] of attachments.entries()) {
                 const remote = `${dir}/${Date.now().toString(36)}-${index}-${file.name}`;
                 yield* Result.await(sandbox.copyIn(file.localPath, remote));

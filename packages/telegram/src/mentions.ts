@@ -12,10 +12,10 @@ export interface GroupGateInput {
     text: string;
     botUsername: string;
     botId: number;
-    entities?: readonly MentionEntity[];
+    entities?: ReadonlyArray<MentionEntity>;
     replyToBot: boolean;
     /** Names that address the bot in free text, case-insensitive. Defaults to {@link DEFAULT_BOT_NAMES}. */
-    botNames?: readonly string[];
+    botNames?: ReadonlyArray<string>;
 }
 
 export interface GroupGateResult {
@@ -29,22 +29,24 @@ const ESCAPE = /[.*+?^${}()|[\]\\]/g;
 const DEFAULT_BOT_NAMES = ["eienbot", "eien"] as const;
 
 function escapeRegExp(value: string): string {
-    return value.replace(ESCAPE, "\\$&");
+    return value.replaceAll(ESCAPE, String.raw`\$&`);
 }
 
 /** Whole-word, case-insensitive matcher for the given bot names, longest first so "eienbot" wins over "eien". */
-function namePattern(names: readonly string[], flags: string): RegExp {
+function namePattern(names: ReadonlyArray<string>, flags: string): RegExp {
     const alternatives = [...names]
         .filter((name) => name.length > 0)
         .sort((left, right) => right.length - left.length)
         .map(escapeRegExp);
-    if (alternatives.length === 0) return /(?!)/u;
+    if (alternatives.length === 0) {
+        return /(?!)/u;
+    }
     // Underscore is a word character in Telegram usernames, so reject it explicitly on both sides.
     return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alternatives.join("|")})(?![\\p{L}\\p{N}_])`, `${flags}u`);
 }
 
 /** True when the text contains one of the bot's names as a standalone word. */
-function messageNamesBot(text: string, names: readonly string[] = DEFAULT_BOT_NAMES): boolean {
+function messageNamesBot(text: string, names: ReadonlyArray<string> = DEFAULT_BOT_NAMES): boolean {
     return namePattern(names, "i").test(text);
 }
 
@@ -63,10 +65,12 @@ export function withoutPhrase(text: string, phrase: string | RegExp, flags = "")
  * Remove the first `eien`/`eienbot` used to address the bot, keeping later occurrences of the
  * word. With `leadingOnly`, a name in the middle of a sentence is part of it and stays.
  */
-function stripBotName(text: string, names: readonly string[], leadingOnly: boolean): string {
+function stripBotName(text: string, names: ReadonlyArray<string>, leadingOnly: boolean): string {
     const name = namePattern(names, "i");
     const found = name.exec(text);
-    if (!found || (leadingOnly && text.slice(0, found.index).trim() !== "")) return text;
+    if (!found || (leadingOnly && text.slice(0, found.index).trim() !== "")) {
+        return text;
+    }
     return withoutPhrase(text, name, "i").trim();
 }
 
@@ -92,14 +96,16 @@ export function messageMentionsBot(input: {
     text: string;
     botUsername: string;
     botId: number;
-    entities?: readonly MentionEntity[];
+    entities?: ReadonlyArray<MentionEntity>;
 }): boolean {
     const username = input.botUsername.toLowerCase();
 
     for (const entity of input.entities ?? []) {
         if (entity.type === "mention") {
             const value = input.text.slice(entity.offset, entity.offset + entity.length);
-            if (value.toLowerCase() === `@${username}`) return true;
+            if (value.toLowerCase() === `@${username}`) {
+                return true;
+            }
         }
         if (entity.type === "text_mention" && entity.user?.id === input.botId) {
             return true;
@@ -139,7 +145,9 @@ export function groupGate(input: GroupGateInput): GroupGateResult {
         commandTargetsBot(input.text, input.botUsername) ||
         bareCommand(input.text);
 
-    if (!addressed) return { respond: false, text: input.text };
+    if (!addressed) {
+        return { respond: false, text: input.text };
+    }
     const text = stripMention(input.text, input.botUsername);
     // A command's arguments may contain the name, as in `/setmodel eien/some-model`.
     return { respond: true, text: text.startsWith("/") ? text : stripBotName(text, names, false) };

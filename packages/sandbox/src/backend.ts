@@ -37,7 +37,9 @@ async function bounded<T>(
     let stopped: Ended<T>["stopped"];
     let grace: ReturnType<typeof setTimeout> | undefined;
     const stop = (reason: "timeout" | "abort") => {
-        if (stopped) return;
+        if (stopped) {
+            return;
+        }
         stopped = reason;
         grace = setTimeout(() => abandoned.resolve(undefined), STOP_GRACE_MS);
         controller.abort();
@@ -51,7 +53,9 @@ async function bounded<T>(
         return { value, stopped };
     } catch (error) {
         // SDKs reject when aborted; that is the answer we asked for.
-        if (stopped) return { stopped };
+        if (stopped) {
+            return { stopped };
+        }
         throw error;
     } finally {
         clearTimeout(timer);
@@ -67,7 +71,9 @@ export function wrapBackend(
     backend: SandboxBackend,
 ): Sandbox {
     const root = backend.root ?? defaults.root;
-    if (!root.startsWith("/")) throw new Error(`sandbox workspace root must be absolute: ${root}`);
+    if (!root.startsWith("/")) {
+        throw new Error(`sandbox workspace root must be absolute: ${root}`);
+    }
     const { handlesTimeout } = backend;
 
     async function exec(command: string, options: ExecOptions = {}): Promise<ExecResult> {
@@ -99,7 +105,9 @@ export function wrapBackend(
         options: CopyOptions,
         call: (options: BackendCopyOptions) => Promise<void>,
     ): Promise<Result<void, CommandFailed>> {
-        if (options.signal?.aborted) return Result.err(commandFailed(STOPPED_EXIT, "", "copy stopped"));
+        if (options.signal?.aborted) {
+            return Result.err(commandFailed(STOPPED_EXIT, "", "copy stopped"));
+        }
 
         const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
         try {
@@ -108,8 +116,12 @@ export function wrapBackend(
                 signal: options.signal,
                 handlesTimeout,
             });
-            if (stopped === "timeout") return Result.err(commandFailed(TIMEOUT_EXIT, "", "copy timed out"));
-            if (stopped === "abort") return Result.err(commandFailed(STOPPED_EXIT, "", "copy stopped"));
+            if (stopped === "timeout") {
+                return Result.err(commandFailed(TIMEOUT_EXIT, "", "copy timed out"));
+            }
+            if (stopped === "abort") {
+                return Result.err(commandFailed(STOPPED_EXIT, "", "copy stopped"));
+            }
             return Result.ok(undefined);
         } catch (error) {
             return Result.err(

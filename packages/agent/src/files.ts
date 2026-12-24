@@ -1,4 +1,5 @@
-import { commandFailed, shellQuote, type CommandFailed, type Sandbox } from "@eien/sandbox";
+import { commandFailed, shellQuote } from "@eien/sandbox";
+import type { CommandFailed, Sandbox } from "@eien/sandbox";
 import { Result, TaggedError } from "better-result";
 import { posix } from "node:path";
 import { shorten } from "./tool-result.ts";
@@ -43,17 +44,21 @@ export async function readText(
     options: ReadOptions = {},
 ): Promise<Result<ReadResult, InvalidPath | CommandFailed>> {
     const resolved = resolvePath(sandbox.root, path);
-    if (resolved.isErr()) return resolved;
+    if (resolved.isErr()) {
+        return resolved;
+    }
     const absolute = resolved.value;
     const start = Math.max(1, Math.trunc(options.offset ?? 1));
-    const limit = Math.min(2_000, Math.max(1, Math.trunc(options.limit ?? 400)));
+    const limit = Math.min(2000, Math.max(1, Math.trunc(options.limit ?? 400)));
     const end = start + limit - 1;
 
     const run = await sandbox.exec(
-        `test -f ${shellQuote(absolute)} || { echo "not a readable file: ${absolute.replaceAll('"', '\\"')}" >&2; exit 2; }; sed -n '${start},${end}p' -- ${shellQuote(absolute)}`,
+        `test -f ${shellQuote(absolute)} || { echo "not a readable file: ${absolute.replaceAll('"', String.raw`\"`)}" >&2; exit 2; }; sed -n '${start},${end}p' -- ${shellQuote(absolute)}`,
         { signal: options.signal, timeoutMs: 30_000 },
     );
-    if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, "read failed"));
+    if (run.exitCode !== 0) {
+        return Result.err(commandFailed(run.exitCode, run.output, "read failed"));
+    }
 
     const shown = shorten(run.output);
     // Truncated output is missing its middle, so only a complete one can be counted.
@@ -75,7 +80,9 @@ export async function writeText(
     options: { signal?: AbortSignal } = {},
 ): Promise<Result<string, InvalidPath | CommandFailed>> {
     const resolved = resolvePath(sandbox.root, path);
-    if (resolved.isErr()) return resolved;
+    if (resolved.isErr()) {
+        return resolved;
+    }
     const absolute = resolved.value;
 
     const run = await sandbox.exec(
@@ -86,7 +93,9 @@ export async function writeText(
             timeoutMs: 30_000,
         },
     );
-    if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, "write failed"));
+    if (run.exitCode !== 0) {
+        return Result.err(commandFailed(run.exitCode, run.output, "write failed"));
+    }
     return Result.ok(`wrote ${Buffer.byteLength(content)} bytes to ${absolute}`);
 }
 
@@ -107,7 +116,9 @@ export function editText(
     options: { signal?: AbortSignal } = {},
 ): Promise<Result<EditResult, InvalidPath | CommandFailed | EditFailed>> {
     return Result.gen(async function* () {
-        if (!oldText) yield* new EditFailed({ path, reason: "empty", message: "old text must not be empty" });
+        if (!oldText) {
+            yield* new EditFailed({ path, reason: "empty", message: "old text must not be empty" });
+        }
 
         // The whole file, never a line window: what is read here is what gets written back.
         const absolute = yield* resolvePath(sandbox.root, path);
@@ -116,7 +127,9 @@ export function editText(
             `test -f ${file} || { echo "not a readable file" >&2; exit 2; }; cat -- ${file}`,
             { signal: options.signal, timeoutMs: 30_000 },
         );
-        if (run.exitCode !== 0) yield* commandFailed(run.exitCode, run.output, "read failed");
+        if (run.exitCode !== 0) {
+            yield* commandFailed(run.exitCode, run.output, "read failed");
+        }
         if (run.truncated) {
             yield* new EditFailed({
                 path: absolute,

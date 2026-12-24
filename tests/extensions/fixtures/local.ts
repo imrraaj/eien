@@ -10,7 +10,8 @@ export default function (eien: ExtensionAPI): void {
         exec: (command, { cwd, stdin, signal, onOutput }) =>
             new Promise((resolve, reject) => {
                 const child = spawn("bash", ["-c", command], { cwd, detached: true });
-                signal.addEventListener("abort", () => process.kill(-child.pid!, "SIGKILL"), { once: true });
+                const kill = () => child.pid !== undefined && process.kill(-child.pid, "SIGKILL");
+                signal.addEventListener("abort", kill, { once: true });
                 child.stdout.on("data", onOutput);
                 child.stderr.on("data", onOutput);
                 child.stdin.on("error", () => undefined);

@@ -5,12 +5,8 @@ import {
     copyOrThrow,
     runProcess,
     shellQuote,
-    type CopyOptions,
-    type ExecOptions,
-    type ExecResult,
-    type SandboxBackend,
-    type SandboxContext,
 } from "@eien/extensions";
+import type { CopyOptions, ExecOptions, ExecResult, SandboxBackend, SandboxContext } from "@eien/extensions";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
@@ -25,7 +21,7 @@ const EXEC_GRACE_MS = 15_000;
 const DOCKER_TIMEOUT_MS = 20_000;
 const START_TIMEOUT_MS = 120_000;
 /** `timeout --kill-after` is done within 5 seconds of being told to stop; after this the CLI is killed too. */
-const ABORT_GRACE_MS = 8_000;
+const ABORT_GRACE_MS = 8000;
 /** Marks the processes of one exec, so that exactly those can be stopped. */
 const EXEC_ID = "EIEN_EXEC";
 
@@ -53,7 +49,7 @@ export function dockerExecArgs(
     timeoutSec: number,
     stdin: boolean,
     id?: string,
-): string[] {
+): Array<string> {
     return [
         "exec",
         ...(stdin ? ["-i"] : []),
@@ -76,7 +72,7 @@ export function dockerExecArgs(
  * the container, so signal its `timeout`, which passes it on to the whole command. The exec may only
  * just be starting: look for a few seconds.
  */
-export function dockerStopExecArgs(name: string, id: string): string[] {
+export function dockerStopExecArgs(name: string, id: string): Array<string> {
     const script = `for attempt in 1 2 3 4 5 6; do
     found=
     for process in /proc/[0-9]*; do
@@ -92,7 +88,7 @@ exit 1`;
 }
 
 /** `docker run` argv for a small persistent Linux container. Exported for tests. */
-export function dockerRunArgs(name: string, image: string, root: string, network: "bridge" | "none"): string[] {
+export function dockerRunArgs(name: string, image: string, root: string, network: "bridge" | "none"): Array<string> {
     return [
         "run",
         "-d",
@@ -119,14 +115,14 @@ export function dockerRunArgs(name: string, image: string, root: string, network
  * an out-of-memory kill), so they only count once the time was actually up. Exported for tests.
  */
 export function hitTimeout(exitCode: number, elapsedMs: number, timeoutSec: number): boolean {
-    return (exitCode === 124 || exitCode === 137) && elapsedMs >= timeoutSec * 1_000;
+    return (exitCode === 124 || exitCode === 137) && elapsedMs >= timeoutSec * 1000;
 }
 
-export function dockerCopyInArgs(name: string, localPath: string, remotePath: string): string[] {
+export function dockerCopyInArgs(name: string, localPath: string, remotePath: string): Array<string> {
     return ["cp", localPath, `${name}:${remotePath}`];
 }
 
-export function dockerCopyOutArgs(name: string, remotePath: string, localPath: string): string[] {
+export function dockerCopyOutArgs(name: string, remotePath: string, localPath: string): Array<string> {
     return ["cp", `${name}:${remotePath}`, localPath];
 }
 
@@ -157,7 +153,9 @@ export class DockerSandbox implements SandboxBackend {
     }
 
     private ensure(): Promise<void> {
-        if (this.ready) return Promise.resolve();
+        if (this.ready) {
+            return Promise.resolve();
+        }
         if (!this.starting) {
             this.starting = this.startContainer()
                 .then(() => {
@@ -175,7 +173,9 @@ export class DockerSandbox implements SandboxBackend {
             timeoutMs: DOCKER_TIMEOUT_MS,
         });
         if (inspect.exitCode === 0) {
-            if (inspect.output.trim() === "true") return;
+            if (inspect.output.trim() === "true") {
+                return;
+            }
             const started = await runProcess("docker", ["start", this.name], { timeoutMs: START_TIMEOUT_MS });
             if (started.exitCode !== 0) {
                 throw new Error(`could not start Docker container ${this.name}: ${started.output.trim()}`);
@@ -200,7 +200,7 @@ export class DockerSandbox implements SandboxBackend {
 
     async exec(command: string, options: ExecOptions = {}): Promise<ExecResult> {
         const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-        const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1_000));
+        const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
         return this.execOnce(command, options, timeoutSec, true);
     }
 
@@ -226,7 +226,7 @@ export class DockerSandbox implements SandboxBackend {
             "docker",
             dockerExecArgs(this.name, command, options.cwd ?? this.root, timeoutSec, options.stdin !== undefined, id),
             {
-                timeoutMs: timeoutSec * 1_000 + EXEC_GRACE_MS,
+                timeoutMs: timeoutSec * 1000 + EXEC_GRACE_MS,
                 signal: giveUp.signal,
                 stdin: options.stdin,
             },
@@ -253,7 +253,9 @@ export class DockerSandbox implements SandboxBackend {
     async copyIn(localPath: string, remotePath: string, options: CopyOptions = {}): Promise<void> {
         const parent = posix.dirname(remotePath);
         const made = await this.exec(`mkdir -p -- ${shellQuote(parent)}`, { timeoutMs: 15_000 });
-        if (made.exitCode !== 0) throw commandFailed(made.exitCode, made.output, `could not create ${parent}`);
+        if (made.exitCode !== 0) {
+            throw commandFailed(made.exitCode, made.output, `could not create ${parent}`);
+        }
         await copyOrThrow("docker", dockerCopyInArgs(this.name, localPath, remotePath), options);
     }
 

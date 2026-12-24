@@ -1,11 +1,16 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion, @nkzw/no-instanceof -- fakes and request bodies only need the fields a test uses */
 import { afterAll, describe, expect, test } from "bun:test";
 import { createWebClient } from "../../packages/agent/src/web.ts";
 
-type Rpc = { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+type Rpc = {
+    id?: number;
+    method: string;
+    params?: { name?: string; arguments?: { query?: string; urls?: Array<string>; numResults?: number } };
+};
 
 /** Fake Exa MCP endpoint. `reply` decides each tools/call answer; sessions can be expired. */
 function fakeMcp(reply: (call: Rpc) => Response | object) {
-    const calls: Rpc[] = [];
+    const calls: Array<Rpc> = [];
     let sessions = 0;
     const valid = new Set<string>();
     const server = Bun.serve({
@@ -21,9 +26,12 @@ function fakeMcp(reply: (call: Rpc) => Response | object) {
                     { headers: { "mcp-session-id": session } },
                 );
             }
-            if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
-            if (!valid.has(request.headers.get("mcp-session-id") ?? ""))
+            if (body.method === "notifications/initialized") {
+                return new Response(null, { status: 202 });
+            }
+            if (!valid.has(request.headers.get("mcp-session-id") ?? "")) {
                 return new Response("expired", { status: 404 });
+            }
             const answer = reply(body);
             return answer instanceof Response ? answer : Response.json({ jsonrpc: "2.0", id: body.id, result: answer });
         },
@@ -36,8 +44,12 @@ const text = (value: string, isError = false) => ({ content: [{ type: "text", te
 describe("web client", () => {
     const mcp = fakeMcp((call) => {
         const args = call.params?.arguments ?? {};
-        if (args.query === "boom") return text("rate limited", true);
-        if (args.query === "garbage") return { content: "not a list" };
+        if (args.query === "boom") {
+            return text("rate limited", true);
+        }
+        if (args.query === "garbage") {
+            return { content: "not a list" };
+        }
         if (args.query === "sse") {
             const frames = [
                 ": keepalive",
@@ -46,7 +58,7 @@ describe("web client", () => {
             ];
             return new Response(frames.join("\n"), { headers: { "content-type": "text/event-stream" } });
         }
-        return text(`results for ${String(args.query ?? (args.urls as string[])[0])}`);
+        return text(`results for ${String(args.query ?? args.urls?.[0])}`);
     });
     const web = createWebClient({ mcpUrl: mcp.url });
     afterAll(() => mcp.server.stop(true));

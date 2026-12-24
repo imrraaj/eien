@@ -2,12 +2,13 @@ import { z } from "zod";
 import { isTimeZone } from "./time.ts";
 
 /** Treat empty / whitespace-only env values as unset. */
-const emptyToUndefined = (value: unknown): unknown =>
+const emptyToUndefined = <T>(value: T): T | undefined =>
     typeof value === "string" && value.trim() === "" ? undefined : value;
 
 const nonEmpty = z.string().trim().min(1);
 const optionalNonEmpty = z.preprocess(emptyToUndefined, nonEmpty.optional());
-const enumWithDefault = <const T extends readonly [string, ...string[]]>(values: T, fallback: T[number]) =>
+const enumWithDefault = <const T extends readonly [string, ...Array<string>]>(values: T, fallback: T[number]) =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- zod cannot see that a member of T is one of its values
     z.preprocess(emptyToUndefined, z.enum(values).default(fallback as never));
 const textWithDefault = (fallback: string) =>
     z.preprocess(emptyToUndefined, z.string().trim().min(1).default(fallback));
@@ -58,7 +59,7 @@ const envSchema = z.object({
     LLM_API_KEY: optionalNonEmpty,
     LLM_MODEL: optionalNonEmpty,
     LLM_CONTEXT_WINDOW: intWithDefault(128_000),
-    LLM_MAX_TOKENS: intWithDefault(8_192),
+    LLM_MAX_TOKENS: intWithDefault(8192),
     OPENROUTER_API_KEY: optionalNonEmpty,
     OPENROUTER_BASE_URL: textWithDefault("https://openrouter.ai/api/v1"),
 

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, loadEnv } from "../../packages/core/src/index.ts";
 import { loadExtensions } from "../../packages/extensions/src/index.ts";
-import { SandboxRegistry, type Sandbox } from "../../packages/sandbox/src/index.ts";
+import { SandboxRegistry } from "../../packages/sandbox/src/index.ts";
+import type { Sandbox } from "../../packages/sandbox/src/index.ts";
 import { describeSandbox } from "./conformance.ts";
 import { installFakeDocker } from "./docker/fake-docker.ts";
 
@@ -16,7 +17,7 @@ afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
-async function open(driver: string, name: string, root: string, extensions: string[]): Promise<Sandbox> {
+async function open(driver: string, name: string, root: string, extensions: Array<string>): Promise<Sandbox> {
     const sandboxes = new SandboxRegistry();
     await loadExtensions(extensions, { sandboxes, baseDir: process.cwd(), log });
     return sandboxes.create(driver, { name, root, env: process.env, stateDir: join(dir, "state", driver), log });

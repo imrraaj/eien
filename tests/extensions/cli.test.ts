@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/await-thenable -- Bun types `rejects` matchers as void, but they return promises */
 import { describe, expect, test } from "bun:test";
 import { runCopy, runProcess } from "../../packages/extensions/src/cli.ts";
 
@@ -8,7 +9,9 @@ describe("runCopy", () => {
 
     test("returns CommandFailed with stderr on a non-zero exit", async () => {
         const copied = await runCopy("sh", ["-c", "echo 'no route to host' >&2; exit 3"]);
-        if (copied.isOk()) throw new Error("expected failure");
+        if (copied.isOk()) {
+            throw new Error("expected failure");
+        }
         expect(copied.error).toMatchObject({ _tag: "CommandFailed", exitCode: 3, message: "no route to host" });
     });
 
@@ -19,7 +22,7 @@ describe("runCopy", () => {
 
 describe("runProcess", () => {
     test("survives a command that exits without reading its stdin", async () => {
-        const errors: unknown[] = [];
+        const errors: Array<unknown> = [];
         const onError = (error: unknown) => errors.push(error);
         process.on("uncaughtException", onError);
         try {

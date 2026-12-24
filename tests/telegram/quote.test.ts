@@ -69,13 +69,14 @@ describe("fitContext", () => {
     });
 });
 
+const file = (name: string): Attachment => ({
+    localPath: `/tmp/${name}`,
+    name,
+    mime: "text/plain",
+    size: 1,
+});
+
 describe("composeInbound", () => {
-    const file = (name: string): Attachment => ({
-        localPath: `/tmp/${name}`,
-        name,
-        mime: "text/plain",
-        size: 1,
-    });
     const base = {
         kind: "message" as const,
         from: { service: "telegram", chat: "1" },

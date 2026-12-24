@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Result } from "better-result";
-import { DeliveryFailed, type OutboundMessage } from "../../packages/core/src/index.ts";
+import { DeliveryFailed } from "../../packages/core/src/index.ts";
+import type { OutboundMessage } from "../../packages/core/src/index.ts";
 import { exportFile, intake } from "../../packages/agent/src/transfer.ts";
 import type { ExecResult, Sandbox } from "../../packages/sandbox/src/types.ts";
 import { existsSync } from "node:fs";
@@ -10,8 +11,8 @@ import { join } from "node:path";
 
 const run = (output: string, exitCode = 0): ExecResult => ({ output, exitCode, timedOut: false, truncated: false });
 
-function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: string[] } {
-    const copiedIn: string[] = [];
+function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: Array<string> } {
+    const copiedIn: Array<string> = [];
     return {
         driver: "fake",
         name: "fake",
@@ -29,9 +30,11 @@ function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: 
     };
 }
 
+const never = async () => Result.ok(undefined);
+
 describe("exportFile", () => {
     test("hands the copied file to the output and reports it", async () => {
-        const sent: OutboundMessage[] = [];
+        const sent: Array<OutboundMessage> = [];
         const result = await exportFile(
             sandbox(() => run("regular file|4")),
             "out/a.txt",
@@ -46,7 +49,6 @@ describe("exportFile", () => {
     });
 
     test("passes each failure through as a typed error", async () => {
-        const never = async () => Result.ok(undefined);
         const malformed = await exportFile(
             sandbox(() => run("")),
             "a\0b",

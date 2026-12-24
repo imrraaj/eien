@@ -1,10 +1,12 @@
-import { defineTool, type ConversationId } from "@earendil-works/pi-durable";
+import { defineTool } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Sandbox } from "@eien/sandbox";
 import type { Result } from "better-result";
 import { editText, readText, writeText } from "./files.ts";
 import { fromResult, shorten, toolResult } from "./tool-result.ts";
-import { createWebClient, type WebOptions } from "./web.ts";
+import { createWebClient } from "./web.ts";
+import type { WebOptions } from "./web.ts";
 
 const MAX_COMMAND_SECONDS = 900;
 const DEFAULT_COMMAND_SECONDS = 120;
@@ -31,7 +33,7 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
                 Math.max(1, Math.trunc(args.timeoutSec ?? DEFAULT_COMMAND_SECONDS)),
             );
             const run = await sandbox.exec(args.command, {
-                timeoutMs: seconds * 1_000,
+                timeoutMs: seconds * 1000,
                 signal: context.abortSignal,
             });
             const suffix = run.timedOut ? `\n(command timed out after ${seconds}s)` : "";

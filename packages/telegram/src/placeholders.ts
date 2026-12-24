@@ -10,7 +10,7 @@ interface Placeholder {
 
 /** The pending placeholders of each chat. Each belongs to one request, and only that request's answer may claim it. */
 export class Placeholders {
-    readonly #chats = new Map<string, Placeholder[]>();
+    readonly #chats = new Map<string, Array<Placeholder>>();
 
     add(chat: string, request: string, messageId: number, postedAt = Date.now()): void {
         this.#chats.set(chat, [...(this.#chats.get(chat) ?? []), { messageId, request, postedAt, admitted: false }]);
@@ -19,7 +19,9 @@ export class Placeholders {
     /** Mark a request as accepted. Returns its placeholder, if it has one. */
     admit(chat: string, request: string): number | undefined {
         const found = this.#chats.get(chat)?.find((each) => each.request === request);
-        if (found) found.admitted = true;
+        if (found) {
+            found.admitted = true;
+        }
         return found?.messageId;
     }
 
@@ -35,7 +37,7 @@ export class Placeholders {
     }
 
     /** Message ids of accepted requests that have not been answered. */
-    admitted(chat: string): number[] {
+    admitted(chat: string): Array<number> {
         return (this.#chats.get(chat) ?? []).filter((each) => each.admitted).map((each) => each.messageId);
     }
 
@@ -47,10 +49,15 @@ export class Placeholders {
     #remove(chat: string, matches: (each: Placeholder) => boolean): number | undefined {
         const pending = this.#chats.get(chat) ?? [];
         const found = pending.find(matches);
-        if (!found) return undefined;
+        if (!found) {
+            return undefined;
+        }
         const left = pending.filter((each) => each !== found);
-        if (left.length > 0) this.#chats.set(chat, left);
-        else this.#chats.delete(chat);
+        if (left.length > 0) {
+            this.#chats.set(chat, left);
+        } else {
+            this.#chats.delete(chat);
+        }
         return found.messageId;
     }
 }

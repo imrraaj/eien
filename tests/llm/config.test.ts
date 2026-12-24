@@ -9,10 +9,10 @@ import {
     loadSelectionFile,
     resolveSelection,
     saveSelection,
-    type ModelCatalogEntry,
 } from "../../packages/llm/src/index.ts";
+import type { ModelCatalogEntry } from "../../packages/llm/src/index.ts";
 
-const catalog: ModelCatalogEntry[] = [
+const catalog: Array<ModelCatalogEntry> = [
     {
         provider: "openrouter",
         modelId: "anthropic/claude-sonnet-4.5",
@@ -39,7 +39,7 @@ describe("resolveSelection", () => {
     });
 
     test("refuses ambiguous shorthand", () => {
-        const ambiguous: ModelCatalogEntry[] = [
+        const ambiguous: Array<ModelCatalogEntry> = [
             { provider: "a", modelId: "x", ref: "a/x", name: "x" },
             { provider: "b", modelId: "x", ref: "b/x", name: "x" },
         ];

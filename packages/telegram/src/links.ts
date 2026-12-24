@@ -1,6 +1,8 @@
-import { errorText, type Attachment, type Author } from "@eien/core";
+import { errorText } from "@eien/core";
+import type { Attachment, Author } from "@eien/core";
 import { Result, TaggedError } from "better-result";
-import { GrammyError, type Api } from "grammy";
+import { GrammyError } from "grammy";
+import type { Api } from "grammy";
 import type { Message } from "grammy/types";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, authorFromChat } from "./author.ts";
@@ -22,20 +24,22 @@ export interface LinkedMessage {
     author?: Author;
     source?: string;
     text: string;
-    attachments: Attachment[];
+    attachments: Array<Attachment>;
 }
 
 // t.me/<username>/<id>, t.me/<username>/<topic>/<id>, and t.me/c/<id>/<id> (private chats).
 const LINK = /https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/(?:(c)\/)?([A-Za-z0-9_]+)((?:\/\d+)+)(?:\?\S*)?/gi;
 
 /** Every t.me message link in the text, in order. Chat links without a message id are skipped. */
-export function messageLinks(text: string): MessageLink[] {
-    const links: MessageLink[] = [];
+export function messageLinks(text: string): Array<MessageLink> {
+    const links: Array<MessageLink> = [];
     for (const match of text.matchAll(LINK)) {
         const [raw, internal, name, tail] = match;
         const ids = tail?.split("/").filter(Boolean) ?? [];
         const messageId = Number(ids.at(-1));
-        if (!raw || !name || !Number.isSafeInteger(messageId)) continue;
+        if (!raw || !name || !Number.isSafeInteger(messageId)) {
+            continue;
+        }
         // Forum links add a topic id before the message id; the last segment is always the message.
         links.push({
             raw,
@@ -83,7 +87,7 @@ export async function readLinkedMessage(
         try: () =>
             api.forwardMessage(into, link.chat, link.messageId, {
                 disable_notification: true,
-                ...(threadId === undefined ? {} : { message_thread_id: threadId }),
+                ...(threadId === undefined ? null : { message_thread_id: threadId }),
             }),
         catch: (error) =>
             new LinkReadFailed({
@@ -91,7 +95,9 @@ export async function readLinkedMessage(
                 cause: error,
             }),
     });
-    if (forwarded.isErr()) return forwarded;
+    if (forwarded.isErr()) {
+        return forwarded;
+    }
 
     const message = forwarded.value;
     // The copy is only a delivery vehicle; the text goes into the prompt instead.

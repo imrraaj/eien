@@ -7,8 +7,12 @@ export class SandboxRegistry {
 
     register(driver: string, factory: SandboxFactory): void {
         // The name is also a directory under STATE_DIR.
-        if (!/^[a-z0-9][a-z0-9_-]*$/i.test(driver)) throw new Error(`invalid sandbox driver name: "${driver}"`);
-        if (this.factories.has(driver)) throw new Error(`sandbox driver "${driver}" is already registered`);
+        if (!/^[a-z0-9][a-z0-9_-]*$/i.test(driver)) {
+            throw new Error(`invalid sandbox driver name: "${driver}"`);
+        }
+        if (this.factories.has(driver)) {
+            throw new Error(`sandbox driver "${driver}" is already registered`);
+        }
         this.factories.set(driver, factory);
     }
 

@@ -1,5 +1,7 @@
-import { errorText, type Logger } from "@eien/core";
-import { shellQuote, type SandboxFactory, type SandboxRegistry } from "@eien/sandbox";
+import { errorText } from "@eien/core";
+import type { Logger } from "@eien/core";
+import { shellQuote } from "@eien/sandbox";
+import type { SandboxFactory, SandboxRegistry } from "@eien/sandbox";
 import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
@@ -44,7 +46,7 @@ export interface LoadExtensionsOptions {
  * Load the listed extensions, in order. Only what the operator lists is ever loaded: extensions run on
  * the host with the gateway's privileges. One that fails to load throws, so startup stops.
  */
-export async function loadExtensions(specifiers: readonly string[], options: LoadExtensionsOptions): Promise<void> {
+export async function loadExtensions(specifiers: ReadonlyArray<string>, options: LoadExtensionsOptions): Promise<void> {
     const { sandboxes, baseDir, log } = options;
     const api: ExtensionAPI = {
         registerSandbox: (driver, factory) =>
@@ -58,8 +60,12 @@ export async function loadExtensions(specifiers: readonly string[], options: Loa
     for (const specifier of specifiers) {
         try {
             const path = Bun.resolveSync(specifier, baseDir);
+            // oxlint-disable-next-line typescript/no-unsafe-assignment -- `import()` is `any`; the export is checked below
             const module: { default?: unknown } = await import(pathToFileURL(path).href);
-            if (typeof module.default !== "function") throw new Error("it has no default export function");
+            if (typeof module.default !== "function") {
+                throw new Error("it has no default export function");
+            }
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a function is all that can be checked
             await (module.default as Extension)(api);
             log.info("extension loaded", { extension: specifier, path });
         } catch (error) {

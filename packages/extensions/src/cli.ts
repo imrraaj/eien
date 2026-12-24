@@ -1,11 +1,5 @@
-import {
-    OutputCapture,
-    commandFailed,
-    type CommandFailed,
-    type CopyOptions,
-    type ExecOptions,
-    type ExecResult,
-} from "@eien/sandbox";
+import { OutputCapture, commandFailed } from "@eien/sandbox";
+import type { CommandFailed, CopyOptions, ExecOptions, ExecResult } from "@eien/sandbox";
 import { Result } from "better-result";
 import { spawn } from "node:child_process";
 
@@ -17,7 +11,7 @@ export const DEFAULT_TIMEOUT_MS = 120_000;
  * Spawn a command, capture stdout/stderr, and report the exit
  * code. Nothing here knows what the command means.
  */
-export function runProcess(bin: string, args: string[], options: ExecOptions = {}): Promise<ExecResult> {
+export function runProcess(bin: string, args: Array<string>, options: ExecOptions = {}): Promise<ExecResult> {
     return new Promise((resolve, reject) => {
         const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
 
@@ -39,7 +33,9 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
         const finish = (exitCode: number) => {
-            if (settled) return;
+            if (settled) {
+                return;
+            }
             settled = true;
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
@@ -48,7 +44,9 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
         };
 
         child.on("error", (error) => {
-            if (settled) return;
+            if (settled) {
+                return;
+            }
             settled = true;
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
@@ -59,8 +57,11 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
 
         // A command that exits before reading its input breaks the pipe; its exit code tells the story.
         child.stdin.on("error", () => undefined);
-        if (options.stdin !== undefined) child.stdin.end(options.stdin);
-        else child.stdin.end();
+        if (options.stdin !== undefined) {
+            child.stdin.end(options.stdin);
+        } else {
+            child.stdin.end();
+        }
     });
 }
 
@@ -68,7 +69,11 @@ export function runProcess(bin: string, args: string[], options: ExecOptions = {
  * Run a copy command. A non-zero exit is `CommandFailed` carrying stderr; failing
  * to start the binary at all is a broken install and rejects.
  */
-export function runCopy(bin: string, args: string[], options: CopyOptions = {}): Promise<Result<void, CommandFailed>> {
+export function runCopy(
+    bin: string,
+    args: Array<string>,
+    options: CopyOptions = {},
+): Promise<Result<void, CommandFailed>> {
     return new Promise((resolve, reject) => {
         const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
 
@@ -100,7 +105,9 @@ export function runCopy(bin: string, args: string[], options: CopyOptions = {}):
 }
 
 /** `runCopy` for backends, which throw their failures. */
-export async function copyOrThrow(bin: string, args: string[], options?: CopyOptions): Promise<void> {
+export async function copyOrThrow(bin: string, args: Array<string>, options?: CopyOptions): Promise<void> {
     const copied = await runCopy(bin, args, options);
-    if (copied.isErr()) throw copied.error;
+    if (copied.isErr()) {
+        throw copied.error;
+    }
 }

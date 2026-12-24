@@ -5,8 +5,8 @@ type ModelEntry = Pick<EntryRecord, "model">;
 type Message = NonNullable<EntryRecord["model"]>[number];
 type Block = Exclude<Message["content"], string>[number];
 
-function contentBlocks(entry: ModelEntry | undefined): readonly Block[] {
-    return (entry?.model ?? []).flatMap((message): readonly Block[] =>
+function contentBlocks(entry: ModelEntry | undefined): ReadonlyArray<Block> {
+    return (entry?.model ?? []).flatMap((message): ReadonlyArray<Block> =>
         typeof message.content === "string" ? [] : message.content,
     );
 }

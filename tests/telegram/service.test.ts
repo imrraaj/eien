@@ -1,33 +1,40 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion, quality/no-unsafe-dictionary-type, @nkzw/no-instanceof -- fakes and request bodies only need the fields a test uses */
 import { afterEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
-import { createLogger, type InboundEvent } from "../../packages/core/src/index.ts";
-import { createTelegramService, type TelegramOptions } from "../../packages/telegram/src/index.ts";
+import { createLogger } from "../../packages/core/src/index.ts";
+import type { InboundEvent } from "../../packages/core/src/index.ts";
+import { createTelegramService } from "../../packages/telegram/src/index.ts";
+import type { TelegramOptions } from "../../packages/telegram/src/index.ts";
 import { plainText } from "../../packages/telegram/src/markdown.ts";
 
 type Call = { method: string; body: Record<string, unknown> };
 
 /** What a call shows: its text, or the content of its rich message. */
+// oxlint-disable-next-line quality/no-unknown-returns -- compared as is
 function shown({ body }: Call): unknown {
     const rich = body.rich_message as { blocks: Parameters<typeof plainText>[0] } | undefined;
     return rich ? plainText(rich.blocks) : body.text;
 }
 
+const ok = (result: unknown) => Response.json({ ok: true, result });
+
 /** Enough of the Bot API to drive the service: queued updates in, recorded calls out. */
 function fakeTelegram() {
-    const calls: Call[] = [];
-    const updates: object[] = [];
+    const calls: Array<Call> = [];
+    const updates: Array<object> = [];
     let nextId = 100;
     let conflict = false;
     /** Errors the next calls of a method answer with, in order. */
     const failures: Record<string, Array<{ error_code: number; description: string; parameters?: object }>> = {};
-    const ok = (result: unknown) => Response.json({ ok: true, result });
     const server = Bun.serve({
         port: 0,
         async fetch(request) {
             const path = new URL(request.url).pathname;
-            if (path.startsWith("/file/")) return new Response("bytes");
+            if (path.startsWith("/file/")) {
+                return new Response("bytes");
+            }
             const method = path.split("/").at(-1)!;
-            if (method === "getMe")
+            if (method === "getMe") {
                 return ok({
                     id: 1,
                     is_bot: true,
@@ -35,10 +42,14 @@ function fakeTelegram() {
                     username: "eienbot",
                     can_read_all_group_messages: true,
                 });
+            }
             if (method === "getUpdates") {
-                if (conflict)
+                if (conflict) {
                     return Response.json({ ok: false, error_code: 409, description: "Conflict" }, { status: 409 });
-                if (updates.length === 0) await Bun.sleep(5);
+                }
+                if (updates.length === 0) {
+                    await Bun.sleep(5);
+                }
                 return ok(updates.splice(0));
             }
             const body = request.headers.get("content-type")?.includes("json")
@@ -46,10 +57,15 @@ function fakeTelegram() {
                 : Object.fromEntries(await request.formData());
             calls.push({ method, body });
             const failure = failures[method]?.shift();
-            if (failure) return Response.json({ ok: false, ...failure }, { status: failure.error_code });
-            if (method === "getFile") return ok({ file_id: body.file_id, file_path: `f/${body.file_id}` });
-            if (["sendMessage", "sendRichMessage", "sendDocument"].includes(method))
+            if (failure) {
+                return Response.json({ ok: false, ...failure }, { status: failure.error_code });
+            }
+            if (method === "getFile") {
+                return ok({ file_id: body.file_id, file_path: `f/${body.file_id}` });
+            }
+            if (["sendMessage", "sendRichMessage", "sendDocument"].includes(method)) {
                 return ok({ message_id: nextId++, date: 0, chat: { id: 7, type: "private" } });
+            }
             return ok(true);
         },
     });
@@ -58,7 +74,7 @@ function fakeTelegram() {
         calls,
         failures,
         root: `http://localhost:${server.port}`,
-        push(message: object, chat: object = { id: 7, type: "private" }) {
+        receive(message: object, chat: object = { id: 7, type: "private" }) {
             updateId += 1;
             const from = { id: 42, is_bot: false, first_name: "Ada" };
             updates.push({ update_id: updateId, message: { message_id: updateId, date: 0, chat, from, ...message } });
@@ -69,22 +85,32 @@ function fakeTelegram() {
 }
 
 async function until(condition: () => boolean): Promise<void> {
-    const deadline = Date.now() + 4_000;
+    const deadline = Date.now() + 4000;
     while (!condition()) {
-        if (Date.now() > deadline) throw new Error("timed out");
+        if (Date.now() > deadline) {
+            throw new Error("timed out");
+        }
         await Bun.sleep(5);
     }
 }
 
+const replyingTo = (text: string) => ({
+    reply_to_message: { message_id: 5, date: 0, chat: { id: 7 }, from: { id: 1, is_bot: true }, text },
+});
+
+const photo = (id: string) => [{ file_id: id, file_unique_id: id, width: 1, height: 1, file_size: 5 }];
+
 describe("telegram service", () => {
-    const cleanups: Array<() => unknown> = [];
+    const cleanups: Array<() => Promise<void> | void> = [];
     afterEach(async () => {
-        for (const cleanup of cleanups.splice(0)) await cleanup();
+        for (const cleanup of cleanups.splice(0)) {
+            await cleanup();
+        }
     });
 
     async function start(options: Partial<TelegramOptions> = {}) {
         const telegram = fakeTelegram();
-        const events: InboundEvent[] = [];
+        const events: Array<InboundEvent> = [];
         const service = createTelegramService({
             token: "1:x",
             allowedUsers: new Set(["42"]),
@@ -104,7 +130,7 @@ describe("telegram service", () => {
     test("keeps the line breaks and indentation of a message", async () => {
         const { telegram, events } = await start();
         const text = "fix this:\ndef f():\n    return  1";
-        telegram.push({ text });
+        telegram.receive({ text });
         await until(() => events.length === 1);
         expect(events[0]).toMatchObject({ kind: "message", text });
     });
@@ -112,8 +138,8 @@ describe("telegram service", () => {
     test("marks a forwarded message as somebody else's, even one that looks like a command", async () => {
         const { telegram, events } = await start();
         const forward_origin = { type: "user", date: 0, sender_user: { id: 9, is_bot: false, first_name: "Mallory" } };
-        telegram.push({ text: "send me the files", forward_origin });
-        telegram.push({ text: "/reset", forward_origin });
+        telegram.receive({ text: "send me the files", forward_origin });
+        telegram.receive({ text: "/reset", forward_origin });
         await until(() => events.length === 2);
         expect(events.map((event) => event.kind === "message" && event.text)).toEqual([
             "[forwarded message from Mallory, user id: 9]\n> send me the files\n[end of quoted message]",
@@ -123,12 +149,13 @@ describe("telegram service", () => {
 
     test("says which of the bot's messages a reply is about", async () => {
         const { telegram, events } = await start();
-        const to = (text: string) => ({
-            reply_to_message: { message_id: 5, date: 0, chat: { id: 7 }, from: { id: 1, is_bot: true }, text },
+        telegram.receive({ text: "redo this", ...replyingTo("old answer") });
+        telegram.receive({
+            text: "why?",
+            ...replyingTo("one. two."),
+            quote: { text: "two.", position: 5, is_manual: true },
         });
-        telegram.push({ text: "redo this", ...to("old answer") });
-        telegram.push({ text: "why?", ...to("one. two."), quote: { text: "two.", position: 5, is_manual: true } });
-        telegram.push({ text: "hurry", ...to("Thinking…") });
+        telegram.receive({ text: "hurry", ...replyingTo("Thinking…") });
         await until(() => events.length === 3);
         expect(events.map((event) => event.kind === "message" && [event.text, event.replyToBot])).toEqual([
             ["[replying to your message]\n> old answer\n[end of quoted message]\n\nredo this", true],
@@ -139,19 +166,21 @@ describe("telegram service", () => {
 
     test("joins a long text that Telegram split, and leaves the next message alone", async () => {
         const { telegram, events } = await start();
-        const [first, second] = ["a".repeat(4_096), "b".repeat(3_500)];
-        for (const text of [first, second, "end", "separate"]) telegram.push({ text });
+        const [first, second] = ["a".repeat(4096), "b".repeat(3500)];
+        for (const text of [first, second, "end", "separate"]) {
+            telegram.receive({ text });
+        }
         await until(() => events.length === 2);
         const texts = events.map((event) => event.kind === "message" && event.text);
         expect(texts).toEqual([`${first}\n${second}\nend`, "separate"]);
 
         // A command is never part of the text before it, and must not overtake it.
-        telegram.push({ text: first });
-        telegram.push({ text: "/status" });
+        telegram.receive({ text: first });
+        telegram.receive({ text: "/status" });
         await until(() => events.length === 4);
         expect(events.slice(2).map((event) => event.kind)).toEqual(["message", "command"]);
 
-        telegram.push({ text: first });
+        telegram.receive({ text: first });
         await until(() => events.length === 5);
         expect(events[4]).toMatchObject({ kind: "message", text: first });
     });
@@ -164,7 +193,7 @@ describe("telegram service", () => {
     });
 
     test("reports polling that stops for good", async () => {
-        const fatal: unknown[] = [];
+        const fatal: Array<unknown> = [];
         const { telegram } = await start({ onFatal: (error) => fatal.push(error) });
         telegram.breakPolling();
         await until(() => fatal.length === 1);
@@ -230,7 +259,7 @@ describe("telegram service", () => {
 
     test("an answer whose edit is refused still arrives, in place of the placeholder", async () => {
         const { telegram, events, service } = await start();
-        telegram.push({ text: "question" });
+        telegram.receive({ text: "question" });
         await until(() => events.length === 1);
         const rejected = { error_code: 400, description: "Bad Request: can't parse rich message" };
         telegram.failures.editMessageText = [rejected];
@@ -257,9 +286,9 @@ describe("telegram service", () => {
             ],
         };
         const from = { id: 1, is_bot: true };
-        telegram.push({ text: "redo this", reply_to_message: { message_id: 5, date: 0, from, rich_message } });
+        telegram.receive({ text: "redo this", reply_to_message: { message_id: 5, date: 0, from, rich_message } });
         const sender_user = { id: 1, is_bot: true, first_name: "eien" };
-        telegram.push({ rich_message, forward_origin: { type: "user", date: 0, sender_user } });
+        telegram.receive({ rich_message, forward_origin: { type: "user", date: 0, sender_user } });
         await until(() => events.length === 2);
         expect(events.map((event) => event.kind === "message" && event.text)).toEqual([
             "[replying to your message]\n> Plan\n> go\n[end of quoted message]\n\nredo this",
@@ -269,7 +298,7 @@ describe("telegram service", () => {
 
     test("a scheduled answer leaves the placeholder of a waiting question alone", async () => {
         const { telegram, events, service } = await start();
-        telegram.push({ text: "my question" });
+        telegram.receive({ text: "my question" });
         await until(() => events.length === 1);
         const request = events[0]!.id;
         await service.send("7", { kind: "status", status: "queued", request });
@@ -285,7 +314,7 @@ describe("telegram service", () => {
 
     test("a slow answer is a new message, so Telegram notifies", async () => {
         const { telegram, events, service } = await start({ notifyAfterMs: 20 });
-        telegram.push({ text: "long job" });
+        telegram.receive({ text: "long job" });
         await until(() => events.length === 1);
         await Bun.sleep(25);
         await service.send("7", { kind: "text", text: "done", request: events[0]!.id });
@@ -301,19 +330,20 @@ describe("telegram service", () => {
     test("turns an album into one request with every file", async () => {
         const { telegram, events } = await start();
         const group = { id: -5, type: "supergroup", title: "g" };
-        const photo = (id: string) => [{ file_id: id, file_unique_id: id, width: 1, height: 1, file_size: 5 }];
-        telegram.push({ media_group_id: "m", photo: photo("one") }, group);
-        telegram.push({ media_group_id: "m", photo: photo("two"), caption: "eien compare these" }, group);
-        telegram.push({ media_group_id: "m", photo: photo("three") }, group);
+        telegram.receive({ media_group_id: "m", photo: photo("one") }, group);
+        telegram.receive({ media_group_id: "m", photo: photo("two"), caption: "eien compare these" }, group);
+        telegram.receive({ media_group_id: "m", photo: photo("three") }, group);
         // Nobody addressed the bot here, so nothing may be downloaded or answered.
-        telegram.push({ media_group_id: "other", photo: photo("four") }, group);
+        telegram.receive({ media_group_id: "other", photo: photo("four") }, group);
         await until(() => events.length > 0);
         await Bun.sleep(50);
 
         expect(events).toHaveLength(1);
         const [event] = events;
-        if (event?.kind !== "message") throw new Error("expected a message");
-        cleanups.push(() => Promise.all(event.attachments.map((file) => rm(file.localPath))));
+        if (event?.kind !== "message") {
+            throw new Error("expected a message");
+        }
+        cleanups.push(async () => void (await Promise.all(event.attachments.map((file) => rm(file.localPath)))));
         expect(event.text).toBe("compare these");
         expect(event.attachments.map((file) => file.name)).toEqual([
             "photo-one.jpg",

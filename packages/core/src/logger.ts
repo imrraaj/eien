@@ -3,6 +3,7 @@
 const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
+// oxlint-disable-next-line quality/no-unsafe-dictionary-type -- a log line takes any fields; they are only serialized
 export type LogContext = Record<string, unknown>;
 
 export interface Logger {
@@ -26,6 +27,7 @@ const PRIORITY: Record<LogLevel, number> = {
     error: 40,
 };
 
+// oxlint-disable-next-line quality/no-unknown-returns -- the signature of a JSON.stringify replacer
 function serialize(_key: string, value: unknown): unknown {
     if (value instanceof Error) {
         return {
@@ -35,18 +37,23 @@ function serialize(_key: string, value: unknown): unknown {
             cause: value.cause,
         };
     }
-    if (typeof value === "bigint") return value.toString();
+    if (typeof value === "bigint") {
+        return value.toString();
+    }
     return value;
 }
 
 export function createLogger(options: LoggerOptions = {}): Logger {
     const level = options.level ?? "info";
     const bindings = options.bindings ?? {};
+    // oxlint-disable-next-line no-console -- stdout is where the service logs
     const sink = options.sink ?? ((line: string) => console.log(line));
     const threshold = PRIORITY[level];
 
     const write = (entryLevel: LogLevel, message: string, context?: LogContext) => {
-        if (PRIORITY[entryLevel] < threshold) return;
+        if (PRIORITY[entryLevel] < threshold) {
+            return;
+        }
         const entry = {
             time: new Date().toISOString(),
             level: entryLevel,

@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion -- fakes and request bodies only need the fields a test uses */
 import { afterEach, describe, expect, test } from "bun:test";
 import { Api } from "grammy";
 import type { Message } from "grammy/types";
@@ -6,7 +7,7 @@ import { downloadAttachment } from "../../packages/telegram/src/attachments.ts";
 const message = { document: { file_id: "f", file_unique_id: "u", file_name: "a.txt" } } as Message;
 
 describe("downloadAttachment", () => {
-    const servers: Array<{ stop(force: boolean): unknown }> = [];
+    const servers: Array<{ stop(force: boolean): Promise<void> }> = [];
     afterEach(() => void servers.splice(0).map((server) => server.stop(true)));
 
     /** A Bot API where requests whose path contains `stalled` never finish. */
@@ -14,8 +15,9 @@ describe("downloadAttachment", () => {
         const server = Bun.serve({
             port: 0,
             fetch(request) {
-                if (!request.url.includes(stalled))
+                if (!request.url.includes(stalled)) {
                     return Response.json({ ok: true, result: { file_id: "f", file_path: "docs/a.txt" } });
+                }
                 // The headers arrive, the body does not.
                 return new Response(new ReadableStream({ start: (stream) => stream.enqueue("{") }));
             },

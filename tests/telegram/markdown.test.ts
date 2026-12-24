@@ -3,13 +3,13 @@ import type { InputRichBlock, RichText } from "grammy/types";
 import { plainText, toRichMessages } from "../../packages/telegram/src/markdown.ts";
 
 /** The blocks of an answer that fits one message. */
-function blocksOf(source: string): InputRichBlock[] {
+function blocksOf(source: string): Array<InputRichBlock> {
     const messages = toRichMessages(source);
     expect(messages).toHaveLength(1);
     return messages[0]!;
 }
 
-const paragraph = (text: RichText): InputRichBlock[] => [{ type: "paragraph", text }];
+const paragraph = (text: RichText): Array<InputRichBlock> => [{ type: "paragraph", text }];
 
 describe("inline markdown", () => {
     test("renders bold, italic, strike, and inline code", () => {
@@ -28,8 +28,9 @@ describe("inline markdown", () => {
 
     test("keeps html, formulas, and Telegram's own markup as plain words", () => {
         const button = 'press <tg-button type="url">hi</tg-button> & bye';
-        for (const text of [button, "$5 and $10", "==a== ||b||", "snake_case_name"])
+        for (const text of [button, "$5 and $10", "==a== ||b||", "snake_case_name"]) {
             expect(blocksOf(text)).toEqual(paragraph(text));
+        }
     });
 
     test("links only to safe targets, and never embeds an image", () => {
@@ -43,6 +44,8 @@ describe("inline markdown", () => {
         expect(blocksOf("one\ntwo")).toEqual(paragraph("one\ntwo"));
     });
 });
+
+const row = (cell: string) => `|${`${cell}|`.repeat(21)}`;
 
 describe("blocks", () => {
     test("renders headings, dividers, quotes, and code", () => {
@@ -64,7 +67,7 @@ describe("blocks", () => {
                 ],
             },
         ]);
-        for (const gap of ["\n", "\n\n"])
+        for (const gap of ["\n", "\n\n"]) {
             expect(blocksOf(`- [ ] a${gap}- [x] b`)).toEqual([
                 {
                     type: "list",
@@ -74,6 +77,7 @@ describe("blocks", () => {
                     ],
                 },
             ]);
+        }
     });
 
     test("renders tables, and code when there are too many columns", () => {
@@ -93,31 +97,33 @@ describe("blocks", () => {
                 ],
             },
         ]);
-        const row = (cell: string) => `|${`${cell}|`.repeat(21)}`;
         expect(blocksOf([row("a"), row("-"), row("b")].join("\n"))[0]?.type).toBe("pre");
     });
 });
 
-describe("splitting", () => {
-    const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, i) => line(i));
+const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, i) => line(i));
 
+const words = (text: string) => text.match(/[a-z]+\d+/g);
+
+describe("splitting", () => {
     test("keeps an answer in one message up to Telegram's limits", () => {
-        expect(toRichMessages("word ".repeat(6_000))).toHaveLength(1);
+        expect(toRichMessages("word ".repeat(6000))).toHaveLength(1);
         expect(toRichMessages(lines(400, (i) => `row ${i}`).join("\n\n"))).toHaveLength(1);
     });
 
     test("splits long text, code, and lists without losing any of it", () => {
         const sources = [
-            lines(9_000, (i) => `word${i}`).join(" "),
-            `\`\`\`ts\n${lines(5_000, (i) => `line${i};`).join("\n")}\n\`\`\``,
-            lines(1_000, (i) => `${i + 1}. item${i}`).join("\n"),
-            lines(1_000, (i) => `para${i}`).join("\n\n"),
+            lines(9000, (i) => `word${i}`).join(" "),
+            `\`\`\`ts\n${lines(5000, (i) => `line${i};`).join("\n")}\n\`\`\``,
+            lines(1000, (i) => `${i + 1}. item${i}`).join("\n"),
+            lines(1000, (i) => `para${i}`).join("\n\n"),
         ];
-        const words = (text: string) => text.match(/[a-z]+\d+/g);
         for (const source of sources) {
             const messages = toRichMessages(source);
             expect(messages.length).toBeGreaterThan(1);
-            for (const blocks of messages) expect(plainText(blocks).length).toBeLessThanOrEqual(32_768);
+            for (const blocks of messages) {
+                expect(plainText(blocks).length).toBeLessThanOrEqual(32_768);
+            }
             expect(words(messages.map(plainText).join("\n"))).toEqual(words(source));
         }
         // A list goes on counting in the next message.
@@ -125,16 +131,18 @@ describe("splitting", () => {
     });
 
     test("repeats the header of a long table", () => {
-        const rows = lines(1_000, (i) => `| row${i} | ${i} |`).join("\n");
+        const rows = lines(1000, (i) => `| row${i} | ${i} |`).join("\n");
         const messages = toRichMessages(`| name | n |\n| - | - |\n${rows}`);
         expect(messages.length).toBeGreaterThan(1);
-        for (const blocks of messages) expect(plainText(blocks)).toStartWith("name | n\n");
+        for (const blocks of messages) {
+            expect(plainText(blocks)).toStartWith("name | n\n");
+        }
         expect(
             messages
                 .map(plainText)
                 .join("\n")
                 .match(/row\d+/g),
-        ).toHaveLength(1_000);
+        ).toHaveLength(1000);
     });
 
     test("sends nothing for empty text, and the source when it draws nothing", () => {

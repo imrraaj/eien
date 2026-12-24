@@ -1,5 +1,6 @@
 import type { Env } from "@eien/core";
-import { createModels, createProvider, type Model, type MutableModels } from "@earendil-works/pi-ai";
+import { createModels, createProvider } from "@earendil-works/pi-ai";
+import type { Model, MutableModels } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {
     loadModelsFile,
@@ -9,11 +10,8 @@ import {
     resolveSelection,
     saveSelection,
     selectionPath,
-    type ModelCatalogEntry,
-    type ModelConfig,
-    type ModelSelection,
-    type ProviderConfig,
 } from "./config.ts";
+import type { ModelCatalogEntry, ModelConfig, ModelSelection, ProviderConfig } from "./config.ts";
 
 export * from "./config.ts";
 
@@ -50,7 +48,9 @@ function apiKeyAuth(provider: string, config: ProviderConfig) {
             name: `${config.name ?? provider} API key`,
             resolve: async () => {
                 const key = config.apiKey ?? (config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined);
-                if (key === undefined) return { auth: {}, source: "keyless" };
+                if (key === undefined) {
+                    return { auth: {}, source: "keyless" };
+                }
                 return { auth: { apiKey: key }, source: config.apiKeyEnv ?? "models.json" };
             },
         },
@@ -60,19 +60,21 @@ function apiKeyAuth(provider: string, config: ProviderConfig) {
 /** The model the agent runs on when no JSON catalog is configured. */
 function resolveModelId(env: Env): string {
     const id = env.MODEL_MAIN ?? env.LLM_MODEL;
-    if (!id) throw new Error("No model configured. Set MODEL_MAIN in .env, or create models.json.");
+    if (!id) {
+        throw new Error("No model configured. Set MODEL_MAIN in .env, or create models.json.");
+    }
     return id;
 }
 
 export interface Llm {
     models: MutableModels;
-    catalog: readonly ModelCatalogEntry[];
+    catalog: ReadonlyArray<ModelCatalogEntry>;
     /** The active model; `/setmodel` changes it. */
     readonly selection: ModelSelection;
     /** Switch the active model, or return undefined when nothing matches. */
     select(input: string): ModelSelection | undefined;
     /** Providers whose `apiKeyEnv` names a variable that is not set; their requests go out without a key. */
-    readonly missingKeys: readonly { provider: string; variable: string }[];
+    readonly missingKeys: ReadonlyArray<{ provider: string; variable: string }>;
     /** Persist a selection so it survives restarts. */
     remember(selection: ModelSelection): void;
 }
@@ -85,7 +87,7 @@ export function createLlm(env: Env): Llm {
     const filePath = modelsPath(env);
     const file = loadModelsFile(filePath);
     const models = createModels();
-    const catalog: ModelCatalogEntry[] = [];
+    const catalog: Array<ModelCatalogEntry> = [];
 
     if (file === undefined) {
         // No JSON catalog: keep the original single-provider env path working.
@@ -132,12 +134,18 @@ export function createLlm(env: Env): Llm {
                 });
             }
         }
-        if (catalog.length === 0) throw new Error(`${filePath} has no providers with models.`);
+        if (catalog.length === 0) {
+            throw new Error(`${filePath} has no providers with models.`);
+        }
     }
 
     const wanted = loadSelectionFile(selectionPath(env)) ?? file?.selected;
     const restored = wanted === undefined ? undefined : resolveSelection(wanted, catalog);
-    let selection: ModelSelection = restored ?? catalog[0]!;
+    const initial = restored ?? catalog[0];
+    if (!initial) {
+        throw new Error("No models configured.");
+    }
+    let selection: ModelSelection = initial;
 
     const missingKeys = Object.entries(file?.providers ?? {}).flatMap(([provider, { apiKey, apiKeyEnv }]) =>
         apiKey === undefined && apiKeyEnv !== undefined && !process.env[apiKeyEnv]
@@ -154,7 +162,9 @@ export function createLlm(env: Env): Llm {
         },
         select(input) {
             const next = resolveSelection(input, catalog);
-            if (next !== undefined) selection = next;
+            if (next !== undefined) {
+                selection = next;
+            }
             return next;
         },
         remember(next) {
@@ -177,7 +187,9 @@ interface LlmSettings {
 /** Resolve an OpenAI-compatible endpoint from env. OpenRouter is the default. */
 function resolveLlmSettings(env: Env): LlmSettings {
     const apiKey = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY;
-    if (!apiKey) throw new Error("No LLM API key configured. Set LLM_API_KEY (or OPENROUTER_API_KEY) in .env.");
+    if (!apiKey) {
+        throw new Error("No LLM API key configured. Set LLM_API_KEY (or OPENROUTER_API_KEY) in .env.");
+    }
 
     const baseURL = env.LLM_BASE_URL ?? env.OPENROUTER_BASE_URL;
     return { baseURL, apiKey, headers: openRouterHeaders(baseURL) };

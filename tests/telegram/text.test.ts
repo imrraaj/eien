@@ -50,7 +50,7 @@ describe("splitMessage", () => {
 
 describe("declinesReply", () => {
     test("matches the marker however the model dresses it up", () => {
-        for (const text of ["NO_REPLY", "**NO_REPLY**", "NO_REPLY.", "NO\\_REPLY", "`no_reply`\n"]) {
+        for (const text of ["NO_REPLY", "**NO_REPLY**", "NO_REPLY.", String.raw`NO\_REPLY`, "`no_reply`\n"]) {
             expect(declinesReply(text)).toBe(true);
         }
     });

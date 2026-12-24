@@ -21,19 +21,23 @@ export function authorFrom(user: TelegramUser): Author {
     return {
         id: String(user.id),
         name,
-        ...(user.username ? { username: user.username } : {}),
+        ...(user.username ? { username: user.username } : null),
     };
 }
 
 /** Author metadata for a message sent on behalf of a chat. */
 export function authorFromChat(chat: TelegramChat): Author {
     const name = chat.title ?? chat.username ?? String(chat.id);
-    return { id: String(chat.id), name, ...(chat.username ? { username: chat.username } : {}) };
+    return { id: String(chat.id), name, ...(chat.username ? { username: chat.username } : null) };
 }
 
 /** The sender of a message: a user, or the chat when it was sent on the chat's behalf. */
 export function senderOf(message: { from?: TelegramUser; sender_chat?: TelegramChat }): Author | undefined {
-    if (message.from) return authorFrom(message.from);
-    if (message.sender_chat) return authorFromChat(message.sender_chat);
+    if (message.from) {
+        return authorFrom(message.from);
+    }
+    if (message.sender_chat) {
+        return authorFromChat(message.sender_chat);
+    }
     return undefined;
 }

@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion -- fakes and request bodies only need the fields a test uses */
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Result } from "better-result";
@@ -8,8 +9,12 @@ import { createLogger, loadEnv } from "../../packages/core/src/index.ts";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentRuntime, type AgentRuntime } from "../../packages/agent/src/runtime.ts";
+import { createAgentRuntime } from "../../packages/agent/src/runtime.ts";
+import type { AgentRuntime } from "../../packages/agent/src/runtime.ts";
 import { MemoryStore } from "../../packages/agent/src/memory.ts";
+
+const chunk = (delta: object, finish: string | null) =>
+    `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
 /** OpenAI-compatible endpoint that streams "echo: <last user message>" and records each request. */
 function fakeModelServer() {
@@ -20,7 +25,9 @@ function fakeModelServer() {
             const body = (await request.json()) as (typeof requests)[number];
             requests.push(body);
             const last = [...body.messages].reverse().find((message) => message.role === "user");
-            if (JSON.stringify(last?.content).includes("slow question")) await Bun.sleep(200);
+            if (JSON.stringify(last?.content).includes("slow question")) {
+                await Bun.sleep(200);
+            }
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
             const order =
                 typeof last?.content !== "string" ? undefined : /(?:^|\n)(spawn|send|remind) (\w+)$/.exec(last.content);
@@ -47,8 +54,6 @@ function fakeModelServer() {
                         },
                     ],
                 };
-            const chunk = (delta: object, finish: string | null) =>
-                `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
             const usage = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "fake", choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`;
             return new Response(
                 (toolCall
@@ -80,7 +85,9 @@ function recordingOutbox() {
         outbox: {
             send: async (to: Address, message: OutboundMessage) => {
                 sent.push([to, message]);
-                for (const wake of waiters.splice(0)) wake();
+                for (const wake of waiters.splice(0)) {
+                    wake();
+                }
                 return Result.ok(undefined);
             },
         },
@@ -88,8 +95,10 @@ function recordingOutbox() {
         async until(predicate: (message: OutboundMessage) => boolean): Promise<void> {
             while (!sent.some(([, message]) => predicate(message))) {
                 await Promise.race([
-                    new Promise<void>((resolve) => waiters.push(resolve)),
-                    Bun.sleep(5_000).then(() => {
+                    new Promise<void>((resolve) => {
+                        waiters.push(resolve);
+                    }),
+                    Bun.sleep(5000).then(() => {
                         throw new Error(`timed out; sent: ${JSON.stringify(sent)}`);
                     }),
                 ]);
@@ -107,7 +116,7 @@ describe("agent runtime", () => {
         dir = await mkdtemp(join(tmpdir(), "eien-runtime-"));
     });
     afterAll(async () => {
-        model.server.stop(true);
+        await model.server.stop(true);
         await rm(dir, { recursive: true, force: true });
     });
 
@@ -175,20 +184,24 @@ describe("agent runtime", () => {
     test("an answer stored but never sent is delivered after a restart", async () => {
         const path = join(dir, "stranded.sqlite");
         // A send that never settles stands in for a process that died while sending.
-        const stuck: OutboundMessage[] = [];
+        const stuck: Array<OutboundMessage> = [];
         const first = await open(
             {
                 send: (_to, message) => {
-                    if (message.kind !== "text") return Promise.resolve(Result.ok(undefined));
+                    if (message.kind !== "text") {
+                        return Promise.resolve(Result.ok(undefined));
+                    }
                     stuck.push(message);
-                    return new Promise(() => undefined);
+                    return new Promise(() => {});
                 },
             },
             undefined,
             path,
         );
         await first.prompt(chat, "stranded", "stranded-1");
-        while (stuck.length === 0) await Bun.sleep(5);
+        while (stuck.length === 0) {
+            await Bun.sleep(5);
+        }
         // `close` waits for the stuck send, so copy the database instead, as a crash would leave it.
         const copy = join(dir, "stranded-copy.sqlite");
         const db = new Database(path);
@@ -249,7 +262,7 @@ describe("agent runtime", () => {
         const stopped = out.sent.flatMap(([, message]) =>
             message.kind === "status" && message.status === "stopped" ? [message.request] : [],
         );
-        expect(stopped.sort()).toEqual(["stop-1", "stop-2"]);
+        expect(stopped.toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual(["stop-1", "stop-2"]);
         expect(out.sent.flatMap(([, message]) => (message.kind === "text" ? [message.text] : []))).toEqual([
             "echo: after",
         ]);
@@ -275,7 +288,7 @@ describe("agent runtime", () => {
         await runtime.close();
 
         const [answer, reminder] = out.sent.flatMap(([, message]) => (message.kind === "text" ? [message] : []));
-        const time = "\\w{3} \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d Asia/Kolkata";
+        const time = String.raw`\w{3} \d{4}-\d\d-\d\d \d\d:\d\d Asia/Kolkata`;
         expect(answer?.text).toMatch(new RegExp(`^echo: \\[sent: ${time}\\]\n\nremind tea$`));
         expect(reminder?.text).toMatch(new RegExp(`^echo: \\[scheduled task "tea", now: ${time}\\]\n\ndrink it$`));
         expect(reminder?.request).toBeUndefined();
@@ -385,7 +398,9 @@ describe("agent runtime", () => {
         await runtime.setModel({ provider: "two", modelId: "after" });
         const before = workerRequests().length;
         await runtime.prompt(chat, "send helper", "worker-2");
-        while (workerRequests().length === before) await Bun.sleep(5);
+        while (workerRequests().length === before) {
+            await Bun.sleep(5);
+        }
         expect(workerRequests().at(-1)?.model).toBe("after");
         await runtime.close();
     });

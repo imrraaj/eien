@@ -1,4 +1,5 @@
-import { defineDoc, type ConversationId } from "@earendil-works/pi-durable";
+import { defineDoc } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
 
 /** Which conversation serves each chat, keyed by `addressKey`. */
 export const Chats = defineDoc<{ conversations: Record<string, ConversationId> }>({

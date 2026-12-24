@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryStore } from "../../packages/agent/src/memory.ts";
 
-const dirs: string[] = [];
+const dirs: Array<string> = [];
 
 async function store(limit = 1024): Promise<MemoryStore> {
     const dir = await mkdtemp(join(tmpdir(), "eien-memory-"));
@@ -13,7 +13,9 @@ async function store(limit = 1024): Promise<MemoryStore> {
 }
 
 afterEach(async () => {
-    for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+    for (const dir of dirs.splice(0)) {
+        await rm(dir, { recursive: true, force: true });
+    }
 });
 
 describe("MemoryStore", () => {

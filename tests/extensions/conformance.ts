@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { editText, readText, writeText } from "../../packages/agent/src/files.ts";
-import { shellQuote, type Sandbox } from "../../packages/sandbox/src/index.ts";
+import { shellQuote } from "../../packages/sandbox/src/index.ts";
+import type { Sandbox } from "../../packages/sandbox/src/index.ts";
 
 const TEST_TIMEOUT_MS = 60_000;
 
@@ -19,10 +20,14 @@ export function describeSandbox(name: string, open: () => Promise<Sandbox>): voi
             sandbox = await open();
             work = `${sandbox.root}/eien-conformance-${crypto.randomUUID()}`;
             const made = await sandbox.exec(`mkdir -p ${shellQuote(work)}`);
-            if (made.exitCode !== 0) throw new Error(`could not create ${work}: ${made.output}`);
+            if (made.exitCode !== 0) {
+                throw new Error(`could not create ${work}: ${made.output}`);
+            }
         }, TEST_TIMEOUT_MS);
         afterAll(async () => {
-            if (work) await sandbox.exec(`rm -rf -- ${shellQuote(work)}`);
+            if (work) {
+                await sandbox.exec(`rm -rf -- ${shellQuote(work)}`);
+            }
             await sandbox?.close?.();
             await rm(host, { recursive: true, force: true });
         }, TEST_TIMEOUT_MS);
@@ -40,11 +45,11 @@ export function describeSandbox(name: string, open: () => Promise<Sandbox>): voi
             expect((await sandbox.exec('[[ -n "$BASH_VERSION" ]] && pwd -P')).exitCode).toBe(0);
             const same = await sandbox.exec(`[ . -ef ${shellQuote(sandbox.root)} ]`);
             expect(same.exitCode).toBe(0);
-            expect((await sandbox.exec("basename $PWD", { cwd: work })).output.trim()).toBe(work.split("/").at(-1)!);
+            expect((await sandbox.exec("basename $PWD", { cwd: work })).output.trim()).toBe(work.replace(/.*\//, ""));
         });
 
         check("passes stdin, and closes it when there is none", async () => {
-            const text = "línea 1\n$HOME `x` 'q'\n".repeat(5_000);
+            const text = "línea 1\n$HOME `x` 'q'\n".repeat(5000);
             expect((await sandbox.exec("wc -c", { stdin: text })).output.trim()).toBe(String(Buffer.byteLength(text)));
             expect(await sandbox.exec("cat", { timeoutMs: 10_000 })).toMatchObject({ output: "", timedOut: false });
         });
@@ -60,30 +65,31 @@ export function describeSandbox(name: string, open: () => Promise<Sandbox>): voi
         check("ends a command when its time is up", async () => {
             const file = shellQuote(`${work}/after-timeout`);
             const startedAt = Date.now();
-            const run = await sandbox.exec(`echo begun; sleep 4; touch ${file}`, { timeoutMs: 1_000 });
+            const run = await sandbox.exec(`echo begun; sleep 4; touch ${file}`, { timeoutMs: 1000 });
             expect(run.timedOut).toBe(true);
             expect(run.exitCode).not.toBe(0);
-            await Bun.sleep(Math.max(0, startedAt + 5_000 - Date.now()));
+            await Bun.sleep(Math.max(0, startedAt + 5000 - Date.now()));
             expect((await sandbox.exec(`test -e ${file}`)).exitCode).toBe(1);
         });
 
         check("kills the command itself when aborted", async () => {
             const file = shellQuote(`${work}/after-abort`);
             const startedAt = Date.now();
-            const run = await sandbox.exec(`sleep 4; touch ${file}`, { signal: AbortSignal.timeout(1_000) });
+            const run = await sandbox.exec(`sleep 4; touch ${file}`, { signal: AbortSignal.timeout(1000) });
             expect(run.exitCode).not.toBe(0);
             expect(run.timedOut).toBe(false);
-            await Bun.sleep(Math.max(0, startedAt + 5_000 - Date.now()));
+            await Bun.sleep(Math.max(0, startedAt + 5000 - Date.now()));
             expect((await sandbox.exec(`test -e ${file}`)).exitCode).toBe(1);
         });
 
+        const meet = (mine: string, other: string) =>
+            sandbox.exec(`touch ${mine}; until [ -e ${other} ]; do sleep 0.1; done`, {
+                cwd: work,
+                timeoutMs: 15_000,
+            });
+
         check("runs commands at the same time", async () => {
             // Each waits for the other, so running them in turn would time out.
-            const meet = (mine: string, other: string) =>
-                sandbox.exec(`touch ${mine}; until [ -e ${other} ]; do sleep 0.1; done`, {
-                    cwd: work,
-                    timeoutMs: 15_000,
-                });
             const runs = await Promise.all([meet("a", "b"), meet("b", "a")]);
             expect(runs.map((run) => run.exitCode)).toEqual([0, 0]);
         });

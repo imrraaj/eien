@@ -55,7 +55,7 @@ export interface BackendExecOptions {
     signal: AbortSignal;
     stdin?: string;
     /** Stream stdout and stderr here, in order. Not needed when `output` is returned instead. */
-    onOutput(chunk: string | Uint8Array): void;
+    onOutput: (chunk: string | Uint8Array) => void;
 }
 
 export interface BackendExecResult {

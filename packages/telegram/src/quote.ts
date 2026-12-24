@@ -21,22 +21,22 @@ export interface QuotedMessage {
 }
 
 /** Long quotes are cut: the instruction matters more than the full source. */
-export const QUOTE_LIMIT = 3_000;
+export const QUOTE_LIMIT = 3000;
 
 /** Quotes are context, so they may not crowd out the message itself. */
-export const MAX_QUOTE_CONTEXT = 3_500;
+export const MAX_QUOTE_CONTEXT = 3500;
 
 /** A rendered quote plus the files read alongside it. */
 export interface InboundContext {
     readonly text: string;
-    readonly attachments: readonly Attachment[];
+    readonly attachments: ReadonlyArray<Attachment>;
 }
 
 /** Keep user-controlled names on one line and out of the block's brackets. */
 function clean(value: string): string {
     return value
-        .replace(/[\[\]\r\n]+/g, " ")
-        .replace(/\s+/g, " ")
+        .replaceAll(/[[\]\r\n]+/g, " ")
+        .replaceAll(/\s+/g, " ")
         .trim();
 }
 
@@ -53,7 +53,9 @@ function who(quote: QuotedMessage): string {
 
 function clipped(text: string): string {
     const trimmed = text.trim();
-    if (trimmed.length <= QUOTE_LIMIT) return trimmed;
+    if (trimmed.length <= QUOTE_LIMIT) {
+        return trimmed;
+    }
     return `${trimmed.slice(0, QUOTE_LIMIT).trimEnd()}…`;
 }
 
@@ -65,14 +67,14 @@ export function composeInbound(
 ): Extract<InboundEvent, { kind: "message" }> {
     return {
         ...event,
-        ...(context ? { text: context.text } : {}),
+        ...(context ? { text: context.text } : null),
         attachments: [...event.attachments, ...(context?.attachments ?? [])],
         replyToBot,
     };
 }
 
 /** Join quote blocks and the instruction, clipping quotes so the instruction survives. */
-export function fitContext(blocks: readonly string[], instruction: string): string {
+export function fitContext(blocks: ReadonlyArray<string>, instruction: string): string {
     const context = blocks.join("\n\n");
     if (context.length > MAX_QUOTE_CONTEXT) {
         return [

@@ -13,22 +13,32 @@ import type {
     RichBlockTableCell,
     RichText,
 } from "grammy/types";
-import { Marked, type Token, type Tokens } from "marked";
+import { Marked } from "marked";
+import type { MarkedToken, Token, Tokens } from "marked";
 
 /** Telegram allows 32768 characters and 500 blocks in one rich message; stay a little below. */
 const MAX_CHARS = 32_000;
 const MAX_BLOCKS = 450;
 const MAX_TABLE_COLUMNS = 20;
+const HEADING_SIZES = [1, 2, 3, 4, 5, 6] as const;
 
 const markdown = new Marked({ gfm: true });
 
 function link(href: string, text: RichText): RichText {
-    if (/^(https?|tg):\/\//i.test(href)) return { type: "url", text, url: href };
-    if (/^mailto:/i.test(href)) return { type: "email_address", text, email_address: href.slice("mailto:".length) };
+    if (/^(https?|tg):\/\//i.test(href)) {
+        return { type: "url", text, url: href };
+    }
+    if (/^mailto:/i.test(href)) {
+        return { type: "email_address", text, email_address: href.slice("mailto:".length) };
+    }
     return text;
 }
 
-function inlineToken(token: Token): RichText {
+/** `Token` also admits tokens of marked extensions, as `any`. None are installed. */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
+const builtIn = (tokens: ReadonlyArray<Token>) => tokens as ReadonlyArray<MarkedToken>;
+
+function inlineToken(token: MarkedToken): RichText {
     switch (token.type) {
         case "strong":
             return { type: "bold", text: inline(token.tokens) };
@@ -54,44 +64,50 @@ function inlineToken(token: Token): RichText {
     }
 }
 
-function inline(tokens: readonly Token[] = []): RichText {
-    const parts: RichText[] = [];
-    for (const token of tokens) {
+function inline(tokens: ReadonlyArray<Token> = []): RichText {
+    const parts: Array<RichText> = [];
+    for (const token of builtIn(tokens)) {
         const part = inlineToken(token);
         const last = parts.at(-1);
-        if (typeof part === "string" && typeof last === "string") parts[parts.length - 1] = last + part;
-        else if (part !== "") parts.push(part);
+        if (typeof part === "string" && typeof last === "string") {
+            parts[parts.length - 1] = last + part;
+        } else if (part !== "") {
+            parts.push(part);
+        }
     }
     return parts.length > 1 ? parts : (parts[0] ?? "");
 }
 
 function pre(text: string, lang = ""): InputRichBlock {
-    const language = lang.replace(/[^\w+-]/g, "").slice(0, 32);
-    return { type: "pre", text: text.trimEnd(), ...(language ? { language } : {}) };
+    const language = lang.replaceAll(/[^\w+-]/g, "").slice(0, 32);
+    return { type: "pre", text: text.trimEnd(), ...(language ? { language } : null) };
 }
 
+const tableCell = ({ tokens, align, header: isHeader }: Tokens.TableCell): RichBlockTableCell => ({
+    // A cell without text would not be drawn at all.
+    text: inline(tokens) || "\u00a0",
+    align: align ?? "left",
+    valign: "top",
+    ...(isHeader ? { is_header: true } : null),
+});
+
 function table({ header, rows, raw }: Tokens.Table): InputRichBlock {
-    if (header.length > MAX_TABLE_COLUMNS) return pre(raw);
-    const cell = ({ tokens, align, header: isHeader }: Tokens.TableCell): RichBlockTableCell => ({
-        // A cell without text would not be drawn at all.
-        text: inline(tokens) || "\u00a0",
-        align: align ?? "left",
-        valign: "top",
-        ...(isHeader ? { is_header: true } : {}),
-    });
-    return { type: "table", is_bordered: true, cells: [header, ...rows].map((row) => row.map(cell)) };
+    if (header.length > MAX_TABLE_COLUMNS) {
+        return pre(raw);
+    }
+    return { type: "table", is_bordered: true, cells: [header, ...rows].map((row) => row.map(tableCell)) };
 }
 
 function listItem(item: Tokens.ListItem, value: number | undefined): InputRichBlockListItem {
     return {
         blocks: toBlocks(item.tokens),
-        ...(value === undefined ? {} : { value }),
-        ...(item.task ? { has_checkbox: true } : {}),
-        ...(item.checked ? { is_checked: true } : {}),
+        ...(value === undefined ? null : { value }),
+        ...(item.task ? { has_checkbox: true } : null),
+        ...(item.checked ? { is_checked: true } : null),
     };
 }
 
-function toBlock(token: Token): InputRichBlock[] {
+function toBlock(token: MarkedToken): Array<InputRichBlock> {
     switch (token.type) {
         case "space":
         case "def":
@@ -100,15 +116,15 @@ function toBlock(token: Token): InputRichBlock[] {
         case "hr":
             return [{ type: "divider" }];
         case "heading":
-            return [{ type: "heading", text: inline(token.tokens), size: token.depth }];
+            return [{ type: "heading", text: inline(token.tokens), size: HEADING_SIZES[token.depth - 1] ?? 6 }];
         case "code":
             return [pre(token.text, token.lang)];
         case "blockquote":
             return [{ type: "blockquote", blocks: toBlocks(token.tokens ?? []) }];
         case "table":
-            return [table(token as Tokens.Table)];
+            return [table(token)];
         case "list": {
-            const { items, ordered, start } = token as Tokens.List;
+            const { items, ordered, start } = token;
             const first = typeof start === "number" ? start : 1;
             const valueOf = (index: number) => (ordered ? first + index : undefined);
             return [{ type: "list", items: items.map((item, index) => listItem(item, valueOf(index))) }];
@@ -120,18 +136,23 @@ function toBlock(token: Token): InputRichBlock[] {
     }
 }
 
-function toBlocks(tokens: readonly Token[]): InputRichBlock[] {
-    return tokens.flatMap(toBlock);
+function toBlocks(tokens: ReadonlyArray<Token>): Array<InputRichBlock> {
+    return builtIn(tokens).flatMap(toBlock);
 }
+
+const bare = (url: string) => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
 
 /** The words of a rich text; a link keeps its target unless the label already shows it. */
 function plainInline(text: RichText): string {
-    if (typeof text === "string") return text;
-    if (Array.isArray(text)) return text.map(plainInline).join("");
+    if (typeof text === "string") {
+        return text;
+    }
+    if (Array.isArray(text)) {
+        return text.map(plainInline).join("");
+    }
     switch (text.type) {
         case "url": {
             const label = plainInline(text.text);
-            const bare = (url: string) => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
             return bare(label) === bare(text.url) ? label : `${label} (${text.url})`;
         }
         case "mathematical_expression":
@@ -173,80 +194,99 @@ function plainBlock(block: InputRichBlock | RichBlock): string {
         case "details":
             return `${plainInline(block.summary)}\n${plainText(block.blocks)}`;
         default:
-            if ("text" in block) return plainInline(block.text);
+            if ("text" in block) {
+                return plainInline(block.text);
+            }
             return "caption" in block && block.caption && typeof block.caption === "object" && "text" in block.caption
-                ? plainInline(block.caption.text as RichText)
+                ? plainInline(block.caption.text)
                 : "";
     }
 }
 
 /** Readable text of a rich message: for one we received, or when Telegram refuses one we wrote. */
-export function plainText(blocks: readonly (InputRichBlock | RichBlock)[]): string {
-    return blocks.map(plainBlock).filter(Boolean).join("\n");
+export function plainText(blocks: ReadonlyArray<InputRichBlock | RichBlock>): string {
+    return blocks.flatMap((block) => plainBlock(block) || []).join("\n");
 }
 
 /** Blocks as Telegram counts them: nested ones, list items, and table rows included. */
-function countBlocks(blocks: readonly InputRichBlock[]): number {
+function countBlocks(blocks: ReadonlyArray<InputRichBlock>): number {
     return blocks.reduce((sum, block) => {
-        if (block.type === "table") return sum + 1 + block.cells.length;
-        if (block.type === "blockquote") return sum + 1 + countBlocks(block.blocks);
-        if (block.type !== "list") return sum + 1;
+        if (block.type === "table") {
+            return sum + 1 + block.cells.length;
+        }
+        if (block.type === "blockquote") {
+            return sum + 1 + countBlocks(block.blocks);
+        }
+        if (block.type !== "list") {
+            return sum + 1;
+        }
         return sum + 1 + block.items.reduce((items, item) => items + 1 + countBlocks(item.blocks), 0);
     }, 0);
 }
 
 /** How much of one message the blocks take up; over 1 does not fit. */
-function share(blocks: readonly InputRichBlock[]): number {
+function share(blocks: ReadonlyArray<InputRichBlock>): number {
     return Math.max((plainText(blocks).length + 1) / MAX_CHARS, countBlocks(blocks) / MAX_BLOCKS);
 }
 
 /** Split text into pieces of at most `max`, preferring line and then word boundaries. */
-function pieces(text: string, max: number): string[] {
-    const out: string[] = [];
+function pieces(text: string, max: number): Array<string> {
+    const out: Array<string> = [];
     let rest = text.trimEnd();
     while (rest.length > max) {
         const at = [rest.lastIndexOf("\n", max), rest.lastIndexOf(" ", max)].find((index) => index > 0);
         out.push(rest.slice(0, at ?? max));
         rest = rest.slice(at === undefined ? max : at + 1);
     }
-    if (rest) out.push(rest);
+    if (rest) {
+        out.push(rest);
+    }
     return out;
 }
 
-type Draw = (text: string) => InputRichBlock[];
+type Draw = (text: string) => Array<InputRichBlock>;
 
 /** Draw `text`, splitting it on line or word boundaries until each piece fits one message. */
-function fit(text: string, draw: Draw): InputRichBlock[][] {
+function fit(text: string, draw: Draw): Array<Array<InputRichBlock>> {
     const blocks = draw(text);
     const used = share(blocks);
-    if (used <= 1 || text.length < 2) return blocks.length > 0 ? [blocks] : [];
+    if (used <= 1 || text.length < 2) {
+        return blocks.length > 0 ? [blocks] : [];
+    }
     // Always strictly shorter, so this ends.
     const max = Math.max(1, Math.min(text.length - 1, Math.floor(text.length / used)));
     return pieces(text, max).flatMap((piece) => fit(piece, draw));
 }
 
 /** One top-level token as groups of blocks that each fit a message. */
-function fitToken(token: Token): InputRichBlock[][] {
+function fitToken(token: MarkedToken): Array<Array<InputRichBlock>> {
     const blocks = toBlock(token);
-    if (blocks.length === 0) return [];
-    if (share(blocks) <= 1) return [blocks];
+    if (blocks.length === 0) {
+        return [];
+    }
+    if (share(blocks) <= 1) {
+        return [blocks];
+    }
 
-    if (token.type === "code") return fit(token.text, (text) => [pre(text, token.lang)]);
+    if (token.type === "code") {
+        return fit(token.text, (text) => [pre(text, token.lang)]);
+    }
     if (token.type === "table") {
         // Every part of a long table repeats its header.
         const [names = "", rule = "", ...rows] = token.raw.trimEnd().split("\n");
         const head = `${names}\n${rule}\n`;
-        if (head.length < MAX_CHARS / 2)
+        if (head.length < MAX_CHARS / 2) {
             return fit(rows.join("\n"), (text) => toBlocks(markdown.lexer(`${head}${text}`)));
+        }
     }
     return fit(token.raw, (text) => toBlocks(markdown.lexer(text)));
 }
 
 /** Render markdown and pack its blocks into as few rich messages as possible. */
-export function toRichMessages(source: string): InputRichBlock[][] {
-    const messages: InputRichBlock[][] = [];
+export function toRichMessages(source: string): Array<Array<InputRichBlock>> {
+    const messages: Array<Array<InputRichBlock>> = [];
     let used = 0;
-    for (const blocks of markdown.lexer(source.replaceAll("\r\n", "\n")).flatMap(fitToken)) {
+    for (const blocks of builtIn(markdown.lexer(source.replaceAll("\r\n", "\n"))).flatMap(fitToken)) {
         const size = share(blocks);
         const last = messages.at(-1);
         if (last && used + size <= 1) {

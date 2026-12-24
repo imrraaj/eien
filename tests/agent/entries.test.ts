@@ -1,9 +1,10 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions -- fakes and request bodies only need the fields a test uses */
 import { describe, expect, test } from "bun:test";
 import { answerText, callsTools } from "../../packages/agent/src/entries.ts";
 
 type Entry = Parameters<typeof answerText>[0];
 
-const assistant = (content: unknown[]): Entry => ({ model: [{ role: "assistant", content }] }) as unknown as Entry;
+const assistant = (content: Array<unknown>): Entry => ({ model: [{ role: "assistant", content }] }) as unknown as Entry;
 
 describe("entries", () => {
     test("joins text blocks and ignores the rest", () => {
@@ -25,7 +26,7 @@ describe("entries", () => {
     });
 
     test("handles string content and missing entries", () => {
-        expect(answerText({ model: [{ role: "user", content: "plain", timestamp: 0 }] } as Entry)).toBe("");
+        expect(answerText({ model: [{ role: "user", content: "plain", timestamp: 0 }] })).toBe("");
         expect(answerText(undefined)).toBe("");
         expect(callsTools(undefined)).toBe(false);
     });

@@ -6,7 +6,9 @@ const MAX_SHOWN_CHARS = 32_768;
 
 /** Cut the middle out of long text: errors and summaries come at the end. */
 export function shorten(text: string): string {
-    if (text.length <= MAX_SHOWN_CHARS) return text;
+    if (text.length <= MAX_SHOWN_CHARS) {
+        return text;
+    }
     const half = MAX_SHOWN_CHARS / 2;
     const removed = text.length - MAX_SHOWN_CHARS;
     return `${text.slice(0, half)}\n\n… [${removed} characters truncated] …\n\n${text.slice(-half)}`;

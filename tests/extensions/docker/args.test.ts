@@ -32,10 +32,10 @@ describe("docker backend", () => {
     });
 
     test("kill codes count as a timeout only once the time was up", () => {
-        expect(hitTimeout(124, 5_050, 5)).toBe(true);
+        expect(hitTimeout(124, 5050, 5)).toBe(true);
         expect(hitTimeout(137, 10_100, 5)).toBe(true);
         expect(hitTimeout(137, 900, 5)).toBe(false);
-        expect(hitTimeout(1, 9_000, 5)).toBe(false);
+        expect(hitTimeout(1, 9000, 5)).toBe(false);
     });
 
     test("run creates a hardened, persistent container", () => {

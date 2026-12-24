@@ -6,9 +6,11 @@ import {
     loadSoul,
     operatingManual,
 } from "@eien/agent";
-import { createLogger, loadEnv, type InboundEvent, type InputService, type OutputService } from "@eien/core";
+import { createLogger, loadEnv } from "@eien/core";
+import type { InboundEvent, InputService, OutputService } from "@eien/core";
 import { loadExtensions } from "@eien/extensions";
-import { createLlm, type ModelSelection } from "@eien/llm";
+import { createLlm } from "@eien/llm";
+import type { ModelSelection } from "@eien/llm";
 import { SandboxRegistry } from "@eien/sandbox";
 import { createTelegramService } from "@eien/telegram";
 import { rm } from "node:fs/promises";
@@ -43,13 +45,17 @@ const HELP = [
 async function main(): Promise<void> {
     const env = loadEnv();
     const log = createLogger({ level: env.LOG_LEVEL, bindings: { service: "gateway" } });
-    if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not set.");
+    if (!env.TELEGRAM_BOT_TOKEN) {
+        throw new Error("TELEGRAM_BOT_TOKEN is not set.");
+    }
     if (env.ALLOWED_TELEGRAM_USER_IDS.length === 0) {
         throw new Error("ALLOWED_TELEGRAM_USER_IDS is empty. Set your numeric Telegram user ID to lock the bot down.");
     }
 
     const llm = createLlm(env);
-    for (const missing of llm.missingKeys) log.warn("provider has no API key: its variable is not set", missing);
+    for (const missing of llm.missingKeys) {
+        log.warn("provider has no API key: its variable is not set", missing);
+    }
     const sandboxes = new SandboxRegistry();
     await loadExtensions(env.EXTENSIONS, { sandboxes, baseDir: process.cwd(), log });
     const sandbox = await sandboxes.create(env.SANDBOX_DRIVER, {
@@ -98,7 +104,9 @@ async function main(): Promise<void> {
     /** Answer one inbound event directly, without a run. */
     async function reply(event: Source, text: string): Promise<void> {
         const sent = await outputs.send(event.from, { kind: "text", text, request: event.id });
-        if (sent.isErr()) log.warn("could not reply", { to: event.from, error: sent.error });
+        if (sent.isErr()) {
+            log.warn("could not reply", { to: event.from, error: sent.error });
+        }
     }
 
     /** Render the model catalog as one-click buttons; the active model is starred. */
@@ -119,7 +127,9 @@ async function main(): Promise<void> {
             choices,
             request: event.id,
         });
-        if (sent.isErr()) log.warn("could not send model picker", { to, error: sent.error });
+        if (sent.isErr()) {
+            log.warn("could not send model picker", { to, error: sent.error });
+        }
     }
 
     /** Switch the live runtime and remember the choice across restarts. */
@@ -153,7 +163,9 @@ async function main(): Promise<void> {
             case "unschedule": {
                 // Names may contain spaces, as in "daily report".
                 const target = args.join(" ");
-                if (!target) return reply(event, "Usage: /unschedule <name>");
+                if (!target) {
+                    return reply(event, "Usage: /unschedule <name>");
+                }
                 const cancelled = await runtime.cancelSchedule(from, target);
                 return reply(event, cancelled ? `Cancelled "${target}".` : `No schedule named "${target}".`);
             }
@@ -163,9 +175,13 @@ async function main(): Promise<void> {
                 return offerModels(event);
             case "setmodel": {
                 const wanted = args.join(" ").trim();
-                if (!wanted) return offerModels(event);
+                if (!wanted) {
+                    return offerModels(event);
+                }
                 const next = llm.select(wanted);
-                if (!next) return reply(event, `No model matches "${wanted}". Use /models to pick one.`);
+                if (!next) {
+                    return reply(event, `No model matches "${wanted}". Use /models to pick one.`);
+                }
                 return setModel(event, next);
             }
             case "status":
@@ -185,30 +201,42 @@ async function main(): Promise<void> {
     }
 
     async function handle(event: InboundEvent): Promise<void> {
-        if (event.kind === "command") return command(event);
+        if (event.kind === "command") {
+            return command(event);
+        }
         if (event.kind === "callback") {
             const index = Number(/^model:(\d+)$/.exec(event.data)?.[1]);
             const entry = Number.isInteger(index) ? llm.catalog[index] : undefined;
-            if (!entry) return reply(event, "That choice expired. Run /models again.");
+            if (!entry) {
+                return reply(event, "That choice expired. Run /models again.");
+            }
             const next = llm.select(entry.ref);
-            if (!next) return reply(event, `No model matches "${entry.ref}".`);
+            if (!next) {
+                return reply(event, `No model matches "${entry.ref}".`);
+            }
             return setModel(event, next);
         }
         if (event.text.length > MAX_INPUT_CHARS) {
             await Promise.all(event.attachments.map((file) => rm(file.localPath, { force: true })));
             return reply(event, `Message too long (${event.text.length} chars). The limit is ${MAX_INPUT_CHARS}.`);
         }
-        if (!event.text && event.attachments.length === 0) return reply(event, "How can I help?");
+        if (!event.text && event.attachments.length === 0) {
+            return reply(event, "How can I help?");
+        }
         const admitted = await runtime.prompt(event.from, event.text, event.id, event.attachments, {
             steer: event.replyToBot === true,
             author: event.author,
         });
-        if (admitted.isErr()) await reply(event, `Could not store the attachment: ${admitted.error.message}`);
+        if (admitted.isErr()) {
+            await reply(event, `Could not store the attachment: ${admitted.error.message}`);
+        }
     }
 
     let stopping = false;
     const shutdown = async (signal: string) => {
-        if (stopping) return;
+        if (stopping) {
+            return;
+        }
         stopping = true;
         log.info("shutting down", { signal });
         // Stay under systemd's TimeoutStopSec=30; unfinished work is durable and resumes.
@@ -229,7 +257,9 @@ async function main(): Promise<void> {
     process.once("SIGINT", () => void shutdown("SIGINT"));
     process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
-    for (const service of services) await service.start(handle);
+    for (const service of services) {
+        await service.start(handle);
+    }
     log.info("gateway online", {
         services: services.map((service) => service.name),
         model: llm.selection.ref,
@@ -240,6 +270,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
+    // oxlint-disable-next-line no-console -- startup failed, possibly before there was a logger
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
 });

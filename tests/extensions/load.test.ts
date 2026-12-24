@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/await-thenable -- Bun types `rejects` matchers as void, but they return promises */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { loadExtensions } from "../../packages/extensions/src/index.ts";
 import { SandboxRegistry } from "../../packages/sandbox/src/index.ts";
 
 const log = createLogger({ sink: () => undefined });
-const load = async (...specifiers: string[]) => {
+const load = async (...specifiers: Array<string>) => {
     const sandboxes = new SandboxRegistry();
     await loadExtensions(specifiers, { sandboxes, baseDir: import.meta.dir, log });
     return sandboxes;

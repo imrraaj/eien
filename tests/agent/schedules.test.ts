@@ -3,7 +3,9 @@ import { nextOccurrence, planSchedule } from "../../packages/agent/src/schedules
 
 const rejection = (request: Parameters<typeof planSchedule>[0], taken = new Set<string>()) => {
     const planned = planSchedule(request, taken);
-    if (planned.isOk()) throw new Error("expected a rejection");
+    if (planned.isOk()) {
+        throw new Error("expected a rejection");
+    }
     expect(planned.error._tag).toBe("ScheduleRejected");
     return planned.error.message;
 };
@@ -34,13 +36,13 @@ describe("planSchedule", () => {
 
 describe("nextOccurrence", () => {
     test("steps by one interval when on time", () => {
-        expect(nextOccurrence(1_000, 100, 1_000)).toBe(1_100);
-        expect(nextOccurrence(1_000, 100, 1_040)).toBe(1_100);
+        expect(nextOccurrence(1000, 100, 1000)).toBe(1100);
+        expect(nextOccurrence(1000, 100, 1040)).toBe(1100);
     });
 
     test("skips repeats missed while the process was down", () => {
-        expect(nextOccurrence(1_000, 100, 1_350)).toBe(1_400);
+        expect(nextOccurrence(1000, 100, 1350)).toBe(1400);
         // Exactly on a slot: that one is being delivered now, so the next is a full interval away.
-        expect(nextOccurrence(1_000, 100, 1_300)).toBe(1_400);
+        expect(nextOccurrence(1000, 100, 1300)).toBe(1400);
     });
 });

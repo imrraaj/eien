@@ -29,7 +29,7 @@ export type InboundEvent =
           /** Unique per service; repeats of one event carry the same id. */
           readonly id: string;
           readonly text: string;
-          readonly attachments: readonly Attachment[];
+          readonly attachments: ReadonlyArray<Attachment>;
           /** Present when the chat can contain several people, e.g. a group. */
           readonly author?: Author;
           /** The user replied to one of this service's own messages; a hint to steer the run in flight. */
@@ -41,7 +41,7 @@ export type InboundEvent =
           readonly id: string;
           /** Lowercase, without the leading slash. */
           readonly name: string;
-          readonly args: readonly string[];
+          readonly args: ReadonlyArray<string>;
       }
     | {
           readonly kind: "callback";
@@ -77,7 +77,7 @@ export type OutboundMessage =
     | {
           readonly kind: "choices";
           readonly text: string;
-          readonly choices: readonly Choice[];
+          readonly choices: ReadonlyArray<Choice>;
           /** Id of the inbound event this answers. */
           readonly request?: string;
       }
