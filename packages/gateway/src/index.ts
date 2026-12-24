@@ -1,11 +1,4 @@
-import {
-    buildInstructions,
-    createAgentRuntime,
-    formatSchedules,
-    loadSoul,
-    memoryPerChat,
-    operatingManual,
-} from "@eien/agent";
+import { buildInstructions, createAgentRuntime, loadSoul, memoryPerChat, operatingManual } from "@eien/agent";
 import { createLogger, loadEnv } from "@eien/core";
 import type { InboundEvent, InputService, OutputService } from "@eien/core";
 import { loadExtensions } from "@eien/extensions";
@@ -16,6 +9,7 @@ import { createTelegramService } from "@eien/telegram";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
+import { factsReply, helpReply, literal, schedulesReply } from "./replies.ts";
 
 /** Room for a long paste, which Telegram delivers in parts of 4096. */
 const MAX_INPUT_CHARS = 32_000;
@@ -35,12 +29,6 @@ const COMMANDS = [
     { name: "status", description: "sandbox and limits" },
     { name: "help", description: "list the commands" },
 ];
-
-const HELP = [
-    "Send me a task; I work in the sandbox with bash, read, write, and edit.",
-    "",
-    ...COMMANDS.map(({ name, usage, description }) => `/${name}${usage ? ` ${usage}` : ""}: ${description}`),
-].join("\n");
 
 async function main(): Promise<void> {
     const env = loadEnv();
@@ -141,7 +129,7 @@ async function main(): Promise<void> {
         } catch (error) {
             log.warn("could not persist model selection", { ref: next.ref, error });
         }
-        return reply(event, `Model set to ${next.ref}.`);
+        return reply(event, `Model set to **${literal(next.ref)}**.`);
     }
 
     async function command(event: Extract<InboundEvent, { kind: "command" }>): Promise<void> {
@@ -149,7 +137,7 @@ async function main(): Promise<void> {
         switch (name) {
             case "start":
             case "help":
-                return reply(event, HELP);
+                return reply(event, helpReply(COMMANDS));
             case "stop":
                 return reply(event, (await runtime.stop(from)) ? "Stopped." : "Nothing is running.");
             case "reset": {
@@ -160,18 +148,21 @@ async function main(): Promise<void> {
                 );
             }
             case "schedules":
-                return reply(event, formatSchedules(await runtime.schedules(from), Date.now(), env.TIMEZONE));
+                return reply(event, schedulesReply(await runtime.schedules(from), Date.now(), env.TIMEZONE));
             case "unschedule": {
                 // Names may contain spaces, as in "daily report".
                 const target = args.join(" ");
                 if (!target) {
-                    return reply(event, "Usage: /unschedule <name>");
+                    return reply(event, String.raw`Usage: /unschedule \<name>`);
                 }
                 const cancelled = await runtime.cancelSchedule(from, target);
-                return reply(event, cancelled ? `Cancelled "${target}".` : `No schedule named "${target}".`);
+                return reply(
+                    event,
+                    cancelled ? `Cancelled **${literal(target)}**.` : `No schedule named **${literal(target)}**.`,
+                );
             }
             case "model":
-                return reply(event, `Model: ${llm.selection.ref}`);
+                return reply(event, `Model: **${literal(llm.selection.ref)}**`);
             case "models":
                 return offerModels(event);
             case "setmodel": {
@@ -181,20 +172,20 @@ async function main(): Promise<void> {
                 }
                 const next = llm.select(wanted);
                 if (!next) {
-                    return reply(event, `No model matches "${wanted}". Use /models to pick one.`);
+                    return reply(event, `No model matches **${literal(wanted)}**. Use /models to pick one.`);
                 }
                 return setModel(event, next);
             }
             case "status":
                 return reply(
                     event,
-                    [
-                        `sandbox: ${sandbox.driver} (${sandbox.name}, ${sandbox.root})`,
-                        `model: ${llm.selection.ref}`,
-                        `max turns/run: ${env.MAX_AGENT_STEPS}`,
-                        `storage: ${storagePath}`,
-                        `memory: ${memory(from).path}`,
-                    ].join("\n"),
+                    factsReply({
+                        Model: llm.selection.ref,
+                        Sandbox: `${sandbox.driver} (${sandbox.name}, ${sandbox.root})`,
+                        "Steps per run": env.MAX_AGENT_STEPS,
+                        Memory: memory(from).path,
+                        Storage: storagePath,
+                    }),
                 );
             default:
                 return reply(event, "Unknown command. Try /help.");

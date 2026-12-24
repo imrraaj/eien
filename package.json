@@ -30,6 +30,7 @@
     "@earendil-works/pi-schema": "^1.5.2",
     "better-result": "^3.0.1",
     "croner": "11.2.0",
+    "cronstrue": "3.71.0",
     "grammy": "^1.46.0",
     "marked": "18.4.1",
     "zod": "^4.6.7"
