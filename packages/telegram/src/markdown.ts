@@ -104,7 +104,7 @@ function table({ header, rows, raw }: Tokens.Table): TextBlock {
 function listItem(item: Tokens.ListItem, value: number | undefined): TextListItem {
     return {
         blocks: toBlocks(item.tokens),
-        ...(value === undefined ? null : { value }),
+        ...(value === undefined ? null : { value, type: "1" as const }),
         ...(item.task ? { has_checkbox: true } : null),
         ...(item.checked ? { is_checked: true } : null),
     };

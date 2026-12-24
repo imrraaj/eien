@@ -63,8 +63,12 @@ describe("blocks", () => {
             {
                 type: "list",
                 items: [
-                    { value: 3, blocks: [...paragraph("x"), { type: "list", items: [{ blocks: paragraph("y") }] }] },
-                    { value: 4, blocks: paragraph("z") },
+                    {
+                        value: 3,
+                        type: "1",
+                        blocks: [...paragraph("x"), { type: "list", items: [{ blocks: paragraph("y") }] }],
+                    },
+                    { value: 4, type: "1", blocks: paragraph("z") },
                 ],
             },
         ]);
