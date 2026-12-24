@@ -1,81 +1,150 @@
 import { describe, expect, test } from "bun:test";
-import { htmlToPlainText, toTelegramChunks } from "../../packages/telegram/src/markdown.ts";
+import type { InputRichBlock, RichText } from "grammy/types";
+import { plainText, toRichMessages } from "../../packages/telegram/src/markdown.ts";
+
+/** The blocks of an answer that fits one message. */
+function blocksOf(source: string): InputRichBlock[] {
+    const messages = toRichMessages(source);
+    expect(messages).toHaveLength(1);
+    return messages[0]!;
+}
+
+const paragraph = (text: RichText): InputRichBlock[] => [{ type: "paragraph", text }];
 
 describe("inline markdown", () => {
-    const renderInline = (text: string) => toTelegramChunks(text)[0];
     test("renders bold, italic, strike, and inline code", () => {
-        expect(renderInline("**a** _b_ ~~c~~ `d < e`")).toBe("<b>a</b> <i>b</i> <s>c</s> <code>d &lt; e</code>");
+        expect(blocksOf("**a** _b_ ~~c~~ `d < e`")).toEqual(
+            paragraph([
+                { type: "bold", text: "a" },
+                " ",
+                { type: "italic", text: "b" },
+                " ",
+                { type: "strikethrough", text: "c" },
+                " ",
+                { type: "code", text: "d < e" },
+            ]),
+        );
     });
 
-    test("keeps markdown characters inside code literal", () => {
-        expect(renderInline("`**not bold**`")).toBe("<code>**not bold**</code>");
+    test("keeps html, formulas, and Telegram's own markup as plain words", () => {
+        const button = 'press <tg-button type="url">hi</tg-button> & bye';
+        for (const text of [button, "$5 and $10", "==a== ||b||", "snake_case_name"])
+            expect(blocksOf(text)).toEqual(paragraph(text));
     });
 
-    test("escapes html and leaves unsafe link schemes as text", () => {
-        expect(renderInline("<b>hi</b> & bye")).toBe("&lt;b&gt;hi&lt;/b&gt; &amp; bye");
-        expect(renderInline("[x](javascript:alert(1))")).toBe("x");
+    test("links only to safe targets, and never embeds an image", () => {
+        const url = { type: "url", text: "docs", url: "https://a_b.com/x" } as const;
+        expect(blocksOf("[docs](https://a_b.com/x)")).toEqual(paragraph(url));
+        expect(blocksOf("![docs](https://a_b.com/x)")).toEqual(paragraph(url));
+        expect(blocksOf("[x](javascript:alert(1))")).toEqual(paragraph("x"));
     });
 
-    test("renders links and protects the href from emphasis", () => {
-        expect(renderInline("[docs](https://a_b.com/x)")).toBe('<a href="https://a_b.com/x">docs</a>');
-    });
-
-    test("does not italicize underscores inside words", () => {
-        expect(renderInline("snake_case_name")).toBe("snake_case_name");
-    });
-});
-
-describe("toTelegramChunks", () => {
-    test("renders headings, lists, and blockquotes", () => {
-        const [chunk] = toTelegramChunks("## Title\n- one\n1. two\n> quote");
-        expect(chunk).toContain("<b>Title</b>");
-        expect(chunk).toContain("• one");
-        expect(chunk).toContain("1. two");
-        expect(chunk).toContain("<blockquote>quote</blockquote>");
-    });
-
-    test("wraps tables in a pre block", () => {
-        const [chunk] = toTelegramChunks("| a | b |\n| - | - |\n| 1 | 2 |");
-        expect(chunk).toContain("<pre>");
-        expect(chunk).toContain("| 1 | 2 |");
-    });
-
-    test("keeps fenced code intact and escapes it", () => {
-        const [chunk] = toTelegramChunks("```ts\nconst a = 1 < 2;\n```");
-        expect(chunk).toBe('<pre><code class="language-ts">const a = 1 &lt; 2;</code></pre>');
-    });
-
-    test("splits long code blocks into separately wrapped chunks", () => {
-        const code = Array.from({ length: 80 }, (_, i) => `line-${i}`).join("\n");
-        const chunks = toTelegramChunks(`\`\`\`\n${code}\n\`\`\``, 320);
-
-        expect(chunks.length).toBeGreaterThan(1);
-        for (const chunk of chunks) {
-            expect(chunk.length).toBeLessThanOrEqual(320);
-            expect(chunk.startsWith("<pre><code>")).toBe(true);
-            expect(chunk.endsWith("</code></pre>")).toBe(true);
-        }
-        expect(chunks.join("\n")).toContain("line-79");
-    });
-
-    test("keeps every chunk balanced and under the limit", () => {
-        const body = Array.from({ length: 120 }, (_, i) => `**row ${i}** with text`).join("\n\n");
-        const chunks = toTelegramChunks(body, 300);
-
-        for (const chunk of chunks) {
-            expect(chunk.length).toBeLessThanOrEqual(300);
-            expect((chunk.match(/<b>/g) ?? []).length).toBe((chunk.match(/<\/b>/g) ?? []).length);
-            expect((chunk.match(/<code>/g) ?? []).length).toBe((chunk.match(/<\/code>/g) ?? []).length);
-        }
-    });
-
-    test("falls back to a single chunk for empty text", () => {
-        expect(toTelegramChunks("")).toEqual([""]);
+    test("keeps line breaks", () => {
+        expect(blocksOf("one\ntwo")).toEqual(paragraph("one\ntwo"));
     });
 });
 
-describe("htmlToPlainText", () => {
-    test("keeps link targets and drops tags", () => {
-        expect(htmlToPlainText('<b>x</b> <a href="https://e.com">site</a>')).toBe("x site (https://e.com)");
+describe("blocks", () => {
+    test("renders headings, dividers, quotes, and code", () => {
+        expect(blocksOf("## Title\n\n---\n\n> quote\n\n```ts\nconst a = 1 < 2;\n```")).toEqual([
+            { type: "heading", text: "Title", size: 2 },
+            { type: "divider" },
+            { type: "blockquote", blocks: paragraph("quote") },
+            { type: "pre", text: "const a = 1 < 2;", language: "ts" },
+        ]);
     });
+
+    test("renders nested, numbered, and task lists", () => {
+        expect(blocksOf("3. x\n   - y\n4. z")).toEqual([
+            {
+                type: "list",
+                items: [
+                    { value: 3, blocks: [...paragraph("x"), { type: "list", items: [{ blocks: paragraph("y") }] }] },
+                    { value: 4, blocks: paragraph("z") },
+                ],
+            },
+        ]);
+        for (const gap of ["\n", "\n\n"])
+            expect(blocksOf(`- [ ] a${gap}- [x] b`)).toEqual([
+                {
+                    type: "list",
+                    items: [
+                        { blocks: paragraph("a"), has_checkbox: true },
+                        { blocks: paragraph("b"), has_checkbox: true, is_checked: true },
+                    ],
+                },
+            ]);
+    });
+
+    test("renders tables, and code when there are too many columns", () => {
+        expect(blocksOf("| a | b |\n| - | -: |\n| `1` | x<br>y |")).toEqual([
+            {
+                type: "table",
+                is_bordered: true,
+                cells: [
+                    [
+                        { text: "a", is_header: true, align: "left", valign: "top" },
+                        { text: "b", is_header: true, align: "right", valign: "top" },
+                    ],
+                    [
+                        { text: { type: "code", text: "1" }, align: "left", valign: "top" },
+                        { text: "x\ny", align: "right", valign: "top" },
+                    ],
+                ],
+            },
+        ]);
+        const row = (cell: string) => `|${`${cell}|`.repeat(21)}`;
+        expect(blocksOf([row("a"), row("-"), row("b")].join("\n"))[0]?.type).toBe("pre");
+    });
+});
+
+describe("splitting", () => {
+    const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, i) => line(i));
+
+    test("keeps an answer in one message up to Telegram's limits", () => {
+        expect(toRichMessages("word ".repeat(6_000))).toHaveLength(1);
+        expect(toRichMessages(lines(400, (i) => `row ${i}`).join("\n\n"))).toHaveLength(1);
+    });
+
+    test("splits long text, code, and lists without losing any of it", () => {
+        const sources = [
+            lines(9_000, (i) => `word${i}`).join(" "),
+            `\`\`\`ts\n${lines(5_000, (i) => `line${i};`).join("\n")}\n\`\`\``,
+            lines(1_000, (i) => `${i + 1}. item${i}`).join("\n"),
+            lines(1_000, (i) => `para${i}`).join("\n\n"),
+        ];
+        const words = (text: string) => text.match(/[a-z]+\d+/g);
+        for (const source of sources) {
+            const messages = toRichMessages(source);
+            expect(messages.length).toBeGreaterThan(1);
+            for (const blocks of messages) expect(plainText(blocks).length).toBeLessThanOrEqual(32_768);
+            expect(words(messages.map(plainText).join("\n"))).toEqual(words(source));
+        }
+        // A list goes on counting in the next message.
+        expect(toRichMessages(sources[2]!).map(plainText).join("\n")).toBe(sources[2]!);
+    });
+
+    test("repeats the header of a long table", () => {
+        const rows = lines(1_000, (i) => `| row${i} | ${i} |`).join("\n");
+        const messages = toRichMessages(`| name | n |\n| - | - |\n${rows}`);
+        expect(messages.length).toBeGreaterThan(1);
+        for (const blocks of messages) expect(plainText(blocks)).toStartWith("name | n\n");
+        expect(
+            messages
+                .map(plainText)
+                .join("\n")
+                .match(/row\d+/g),
+        ).toHaveLength(1_000);
+    });
+
+    test("sends nothing for empty text, and the source when it draws nothing", () => {
+        expect(toRichMessages(" \n")).toEqual([]);
+        expect(blocksOf("[a]: https://e.com")).toEqual(paragraph("[a]: https://e.com"));
+    });
+});
+
+test("plainText stays readable without formatting", () => {
+    const list = "1. one\n   - [x] two";
+    const source = `# T\n**x** [site](https://e.com) https://e.com\n\n${list}\n\n| a | b |\n|-|-|\n| 1 | 2 |`;
+    expect(plainText(blocksOf(source))).toBe("T\nx site (https://e.com) https://e.com\n1. one\n  ☑ two\na | b\n1 | 2");
 });

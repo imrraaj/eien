@@ -2,8 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { createLogger, type InboundEvent } from "../../packages/core/src/index.ts";
 import { createTelegramService, type TelegramOptions } from "../../packages/telegram/src/index.ts";
+import { plainText } from "../../packages/telegram/src/markdown.ts";
 
 type Call = { method: string; body: Record<string, unknown> };
+
+/** What a call shows: its text, or the content of its rich message. */
+function shown({ body }: Call): unknown {
+    const rich = body.rich_message as { blocks: Parameters<typeof plainText>[0] } | undefined;
+    return rich ? plainText(rich.blocks) : body.text;
+}
 
 /** Enough of the Bot API to drive the service: queued updates in, recorded calls out. */
 function fakeTelegram() {
@@ -41,7 +48,7 @@ function fakeTelegram() {
             const failure = failures[method]?.shift();
             if (failure) return Response.json({ ok: false, ...failure }, { status: failure.error_code });
             if (method === "getFile") return ok({ file_id: body.file_id, file_path: `f/${body.file_id}` });
-            if (method === "sendMessage" || method === "sendDocument")
+            if (["sendMessage", "sendRichMessage", "sendDocument"].includes(method))
                 return ok({ message_id: nextId++, date: 0, chat: { id: 7, type: "private" } });
             return ok(true);
         },
@@ -175,13 +182,13 @@ describe("telegram service", () => {
         expect(sent).toEqual([
             ["sendDocument", "short"],
             ["sendDocument", undefined],
-            ["sendMessage", undefined],
+            ["sendRichMessage", undefined],
         ]);
     });
 
     test("repeats a delivery that failed for a passing reason, with its formatting", async () => {
         const { telegram, service } = await start();
-        telegram.failures.sendMessage = [
+        telegram.failures.sendRichMessage = [
             { error_code: 429, description: "Too Many Requests", parameters: { retry_after: 0 } },
             { error_code: 502, description: "Bad Gateway" },
         ];
@@ -190,11 +197,12 @@ describe("telegram service", () => {
         const file = { kind: "file", localPath: import.meta.path, name: "a.txt", size: 10 } as const;
         expect((await service.send("7", file)).isOk()).toBe(true);
 
+        const bold = [{ type: "paragraph", text: { type: "bold", text: "hi" } }];
         const sends = telegram.calls.filter((call) => call.method.startsWith("send"));
-        expect(sends.map((call) => call.body.text ?? call.method)).toEqual([
-            "<b>hi</b>",
-            "<b>hi</b>",
-            "<b>hi</b>",
+        expect(sends.map((call) => call.body.rich_message ?? call.method)).toEqual([
+            { blocks: bold },
+            { blocks: bold },
+            { blocks: bold },
             "sendDocument",
             "sendDocument",
         ]);
@@ -207,12 +215,56 @@ describe("telegram service", () => {
 
     test("falls back to plain text only when Telegram rejects the markup", async () => {
         const { telegram, service } = await start();
-        telegram.failures.sendMessage = [{ error_code: 400, description: "Bad Request: can't parse entities" }];
+        const rejected = { error_code: 400, description: "Bad Request: can't parse rich message" };
+        telegram.failures.sendRichMessage = [rejected];
         expect((await service.send("7", { kind: "text", text: "**hi**" })).isOk()).toBe(true);
-        telegram.failures.sendMessage = [{ error_code: 403, description: "Forbidden: bot was blocked" }];
+        telegram.failures.sendRichMessage = [{ error_code: 403, description: "Forbidden: bot was blocked" }];
         expect((await service.send("7", { kind: "text", text: "**blocked**" })).isErr()).toBe(true);
-        const texts = telegram.calls.filter((call) => call.method === "sendMessage").map((call) => call.body.text);
-        expect(texts).toEqual(["<b>hi</b>", "hi", "<b>blocked</b>"]);
+        const sends = telegram.calls.filter((call) => call.method.startsWith("send"));
+        expect(sends.map((call) => [call.method, shown(call)])).toEqual([
+            ["sendRichMessage", "hi"],
+            ["sendMessage", "hi"],
+            ["sendRichMessage", "blocked"],
+        ]);
+    });
+
+    test("an answer whose edit is refused still arrives, in place of the placeholder", async () => {
+        const { telegram, events, service } = await start();
+        telegram.push({ text: "question" });
+        await until(() => events.length === 1);
+        const rejected = { error_code: 400, description: "Bad Request: can't parse rich message" };
+        telegram.failures.editMessageText = [rejected];
+        telegram.failures.sendRichMessage = [rejected];
+        const sent = await service.send("7", { kind: "text", text: "**answer**", request: events[0]!.id });
+        expect(sent.isOk()).toBe(true);
+        const calls = telegram.calls.filter((call) => /^(send|edit|delete)(Rich)?Message/.test(call.method));
+        expect(calls.map((call) => [call.method, shown(call)])).toEqual([
+            ["sendMessage", "Thinking…"],
+            ["editMessageText", "answer"],
+            ["deleteMessage", undefined],
+            ["sendRichMessage", "answer"],
+            ["sendMessage", "answer"],
+        ]);
+        expect(calls.at(-1)?.body.reply_parameters).toMatchObject({ message_id: 1 });
+    });
+
+    test("reads its own rich answers when they are replied to or forwarded back", async () => {
+        const { telegram, events } = await start();
+        const rich_message = {
+            blocks: [
+                { type: "heading", text: "Plan", size: 1 },
+                { type: "paragraph", text: "go" },
+            ],
+        };
+        const from = { id: 1, is_bot: true };
+        telegram.push({ text: "redo this", reply_to_message: { message_id: 5, date: 0, from, rich_message } });
+        const sender_user = { id: 1, is_bot: true, first_name: "eien" };
+        telegram.push({ rich_message, forward_origin: { type: "user", date: 0, sender_user } });
+        await until(() => events.length === 2);
+        expect(events.map((event) => event.kind === "message" && event.text)).toEqual([
+            "[replying to your message]\n> Plan\n> go\n[end of quoted message]\n\nredo this",
+            "[forwarded message from eien, user id: 1]\n> Plan\n> go\n[end of quoted message]",
+        ]);
     });
 
     test("a scheduled answer leaves the placeholder of a waiting question alone", async () => {
@@ -225,10 +277,10 @@ describe("telegram service", () => {
         await service.send("7", { kind: "text", text: "my answer", request });
 
         expect(telegram.calls.find((call) => call.method === "editMessageText")?.body.text).toStartWith("Queued.");
-        const report = telegram.calls.find((call) => call.body.text === "daily report");
-        expect(report?.method).toBe("sendMessage");
+        const report = telegram.calls.find((call) => shown(call) === "daily report");
+        expect(report?.method).toBe("sendRichMessage");
         expect(report?.body.reply_parameters).toBeUndefined();
-        expect(telegram.calls.find((call) => call.body.text === "my answer")?.method).toBe("editMessageText");
+        expect(telegram.calls.find((call) => shown(call) === "my answer")?.method).toBe("editMessageText");
     });
 
     test("a slow answer is a new message, so Telegram notifies", async () => {
@@ -237,10 +289,10 @@ describe("telegram service", () => {
         await until(() => events.length === 1);
         await Bun.sleep(25);
         await service.send("7", { kind: "text", text: "done", request: events[0]!.id });
-        const calls = telegram.calls.filter((call) => /^(send|edit|delete)Message/.test(call.method));
-        expect(calls.map((call) => [call.method, call.body.text])).toEqual([
+        const calls = telegram.calls.filter((call) => /^(send|edit|delete)(Rich)?Message/.test(call.method));
+        expect(calls.map((call) => [call.method, shown(call)])).toEqual([
             ["sendMessage", "Thinking…"],
-            ["sendMessage", "done"],
+            ["sendRichMessage", "done"],
             ["deleteMessage", undefined],
         ]);
         expect(calls[1]?.body.reply_parameters).toMatchObject({ message_id: 1 });

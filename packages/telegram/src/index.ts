@@ -14,10 +14,10 @@ import {
 } from "@eien/core";
 import { Result } from "better-result";
 import { Api, Bot, InputFile, type Context } from "grammy";
-import type { Message } from "grammy/types";
+import type { InputRichBlock, Message } from "grammy/types";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
-import { htmlToPlainText, TELEGRAM_CHUNK_LIMIT, toTelegramChunks } from "./markdown.ts";
+import { plainText, toRichMessages } from "./markdown.ts";
 import { groupGate, withoutPhrase, type GroupGateInput } from "./mentions.ts";
 import { forwardedBy, messageLinks, readLinkedMessage } from "./links.ts";
 import { Placeholders } from "./placeholders.ts";
@@ -54,7 +54,7 @@ const STEERED_TEXT = "Folded into the current reply.";
 const NOTICES: ReadonlySet<string> = new Set([SLOW_TEXT, QUEUED_TEXT, THINKING_TEXT, STEERED_TEXT]);
 
 const PROMPT_HINT = [
-    "You are chatting on Telegram. Your Markdown is rendered to Telegram HTML: bold, italics, inline code, code blocks, links, and quotes work; keep tables small.",
+    "You are chatting on Telegram. Your Markdown is rendered: headings, lists, task lists, tables, quotes, code blocks, links, bold, and italics work. Images and HTML do not. Most people read on a phone, so keep tables to a few narrow columns.",
     "In a group, answer only the message addressed to you and keep it short.",
     "In a group, if a message is not asking you to answer or do some work — punctuation or an acknowledgement, or people discussing or quoting your answer — reply with exactly NO_REPLY and nothing else. Do not use tools for it.",
     "Each group message carries [sender: display name (@username), user id: ...]. The display name can be changed by the user; the numeric id is the identity. Answer the person who asked.",
@@ -87,22 +87,27 @@ type FileContext = Context & { message: Message };
 /** Telegram over long polling: an input and an output service in one. */
 export type TelegramService = InputService & OutputService;
 
-async function sendChunks(api: Api, chat: string, text: string, replyTo: number | undefined): Promise<void> {
-    await sendHtml(api, chat, toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT), replyTo);
+async function sendMarkdown(api: Api, chat: string, text: string, replyTo: number | undefined): Promise<void> {
+    await sendRich(api, chat, toRichMessages(text), replyTo);
 }
 
-async function sendHtml(api: Api, chat: string, chunks: readonly string[], replyTo: number | undefined): Promise<void> {
+async function sendRich(
+    api: Api,
+    chat: string,
+    messages: readonly InputRichBlock[][],
+    replyTo: number | undefined,
+): Promise<void> {
     let quote = replyTo;
-    for (const chunk of chunks) {
+    for (const blocks of messages) {
         const reply =
             quote === undefined ? {} : { reply_parameters: { message_id: quote, allow_sending_without_reply: true } };
         quote = undefined;
         try {
-            await api.sendMessage(chat, chunk, { parse_mode: "HTML", ...reply });
+            await api.sendRichMessage(chat, { blocks }, reply);
         } catch (error) {
             if (!isRejected(error)) throw error;
-            // Telegram rejected the markup: resend as readable plain text.
-            for (const [index, plain] of splitMessage(htmlToPlainText(chunk)).entries())
+            // Telegram refused the formatting: resend as readable plain text.
+            for (const [index, plain] of splitMessage(plainText(blocks)).entries())
                 await api.sendMessage(chat, plain, index === 0 ? reply : {});
         }
     }
@@ -164,14 +169,18 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         }, 15_000);
     }
 
-    /** Edit a placeholder to the given text. Returns false when Telegram refuses. */
-    async function editThinking(chat: string, messageId: number, text: string, html: boolean): Promise<boolean> {
+    /** Edit a placeholder to the given content. Returns false when Telegram refuses. */
+    async function editThinking(chat: string, messageId: number, content: string | InputRichBlock[]): Promise<boolean> {
         try {
-            await delivery.editMessageText(chat, messageId, text, html ? { parse_mode: "HTML" } : {});
+            await delivery.editMessageText(
+                chat,
+                messageId,
+                typeof content === "string" ? content : { blocks: content },
+            );
             return true;
         } catch (error) {
-            // Rewriting a message with identical text is harmless, not a failure.
-            return !html ? errorText(error).includes("message is not modified") : false;
+            // Rewriting a message with identical content is harmless, not a failure.
+            return errorText(error).includes("message is not modified");
         }
     }
 
@@ -184,30 +193,21 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             if (placeholder !== undefined) await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
             return;
         }
-        if (placeholder === undefined) return sendChunks(delivery, chat, text, sourceOf(request));
+        if (placeholder === undefined) return sendMarkdown(delivery, chat, text, sourceOf(request));
 
         if (waited >= notifyAfterMs) {
             // Send first: if that fails, the placeholder is still there to show something was asked.
-            await sendChunks(delivery, chat, text, sourceOf(request));
+            await sendMarkdown(delivery, chat, text, sourceOf(request));
             await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
             return;
         }
 
-        const [first = "", ...rest] = toTelegramChunks(text, TELEGRAM_CHUNK_LIMIT);
-        if (first === "") {
-            await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            return;
-        }
+        const [first, ...rest] = toRichMessages(text);
+        if (first && (await editThinking(chat, placeholder, first))) return sendRich(delivery, chat, rest, undefined);
 
-        // Prefer HTML, fall back to plain text, and only then give up on the placeholder.
-        const edited =
-            (await editThinking(chat, placeholder, first, true)) ||
-            (await editThinking(chat, placeholder, htmlToPlainText(first), false));
-        if (!edited) {
-            await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            return sendChunks(delivery, chat, text, sourceOf(request));
-        }
-        await sendHtml(delivery, chat, rest, undefined);
+        // Nothing to say, or Telegram refused the edit: a new message falls back to plain text by itself.
+        await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+        await sendMarkdown(delivery, chat, text, sourceOf(request));
     }
 
     function startWorking(chat: string): void {
@@ -314,7 +314,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             const text = `Something broke: ${errorText(error).slice(0, 500)}`;
             const placeholder = thinking.take(chat, event.id);
             if (placeholder === undefined) await ctx.reply(text).catch(() => undefined);
-            else if (!(await editThinking(chat, placeholder, text, false)))
+            else if (!(await editThinking(chat, placeholder, text)))
                 await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
         }
     }
@@ -409,6 +409,14 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             return;
         }
         await emit(ctx, { kind: "command", from, id, name, args });
+    });
+
+    /** A formatted message, such as one of our own answers forwarded back. Never a command. */
+    bot.on("message:rich_message", async (ctx) => {
+        const text = addressedText(ctx, messageText(ctx.message), undefined);
+        if (text === undefined || !hasContent(text)) return;
+        const id = `telegram:${ctx.update.update_id}`;
+        await emit(ctx, { kind: "message", from: addressOf(ctx), id, text, attachments: [], author: groupAuthor(ctx) });
     });
 
     /** Handle one file message, or the messages of an album, as a single request. */
@@ -524,7 +532,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 await delivery.sendDocument(chat, new InputFile(message.localPath, message.name), {
                     caption: fits ? caption : undefined,
                 });
-                if (caption !== undefined && !fits) await sendChunks(delivery, chat, caption, undefined);
+                if (caption !== undefined && !fits) await sendMarkdown(delivery, chat, caption, undefined);
                 return;
             }
             case "status":
@@ -538,7 +546,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                     // This input joined the run in flight; its own placeholder gets no answer.
                     const placeholder = message.request && thinking.take(chat, message.request);
                     if (placeholder) {
-                        if (!(await editThinking(chat, placeholder, STEERED_TEXT, false)))
+                        if (!(await editThinking(chat, placeholder, STEERED_TEXT)))
                             await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
                     }
                 } else {

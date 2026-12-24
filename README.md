@@ -20,7 +20,7 @@ control-plane memory tools.
 
 The agent loop knows only **addresses** (`{ service, chat }`), never the
 services behind them. Every service limit lives in its own service: Telegram's
-message chunking, HTML rendering, 20 MB downloads, 50 MB uploads, and typing
+rich messages, 20 MB downloads, 50 MB uploads, and typing
 indicators are all in `@eien/telegram`.
 
 - **Input services** implement `InputService` (`start(sink)`, `stop()`) and emit

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { plainText } from "./markdown.ts";
 
 /** The attachment could not be fetched from Telegram. */
 export class DownloadFailed extends TaggedError("DownloadFailed")<{ message: string; cause?: unknown }> {}
@@ -86,9 +87,9 @@ function fileRef(message: Message): FileRef | undefined {
     return undefined;
 }
 
-/** The text or caption of a message, whichever it carries. */
+/** The text, caption, or formatted content of a message, whichever it carries. */
 export function messageText(message: Message): string {
-    return message.text ?? message.caption ?? "";
+    return message.text ?? message.caption ?? plainText(message.rich_message?.blocks ?? []);
 }
 
 /** Download the message's attachment from `fileRoot` to a host temp file. `undefined` when it has none. */
