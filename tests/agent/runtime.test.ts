@@ -28,6 +28,16 @@ function fakeModelServer() {
             if (JSON.stringify(last?.content).includes("slow question")) {
                 await Bun.sleep(200);
             }
+            if (last?.content === "write slowly") {
+                const words = async function* () {
+                    for (const word of ["one", " two", " three"]) {
+                        yield chunk({ role: "assistant", content: word }, null);
+                        await Bun.sleep(150);
+                    }
+                    yield `${chunk({}, "stop")}data: [DONE]\n\n`;
+                };
+                return new Response(words(), { headers: { "content-type": "text/event-stream" } });
+            }
             const text = `echo: ${typeof last?.content === "string" ? last.content : JSON.stringify(last?.content)}`;
             const order =
                 typeof last?.content !== "string"
@@ -86,11 +96,18 @@ const sandbox: Sandbox = {
 
 function recordingOutbox() {
     const sent: Array<[Address, OutboundMessage]> = [];
+    /** Kept apart: how often an unfinished answer is shown depends on timing. */
+    const partials: Array<OutboundMessage> = [];
     const waiters: Array<() => void> = [];
     return {
         sent,
+        partials,
         outbox: {
             send: async (to: Address, message: OutboundMessage) => {
+                if (message.kind === "partial") {
+                    partials.push(message);
+                    return Result.ok(undefined);
+                }
                 sent.push([to, message]);
                 for (const wake of waiters.splice(0)) {
                     wake();
@@ -454,6 +471,23 @@ describe("agent runtime", () => {
 
         expect(await readFile(join(dir, "private", "memory", "test--5.md"), "utf8")).toBe("lunch\nparrot");
         expect(await readFile(memoryPath, "utf8")).toBe("private secret");
+    });
+
+    test("shows an answer while it is being written", async () => {
+        const out = recordingOutbox();
+        const runtime = await open(out.outbox, undefined, join(dir, "partial.sqlite"));
+        await runtime.prompt(chat, "write slowly", "slow-1");
+        await out.until((message) => message.kind === "status" && message.status === "idle");
+        await runtime.close();
+
+        expect(out.partials.slice(0, 2)).toEqual([
+            { kind: "partial", text: "one", request: "slow-1" },
+            { kind: "partial", text: "one two", request: "slow-1" },
+        ]);
+        expect(out.partials.at(-1)).toMatchObject({ kind: "partial", text: "" });
+        expect(out.sent.filter(([, message]) => message.kind === "text")).toEqual([
+            [chat, { kind: "text", text: "one two three", request: "slow-1" }],
+        ]);
     });
 
     test("an attached image reaches a model that accepts images, and only such a model", async () => {

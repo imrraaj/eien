@@ -75,6 +75,14 @@ export type OutboundMessage =
           readonly request?: string;
       }
     | {
+          /** The answer so far, while it is being written. A hint: the finished one comes as `text`. */
+          readonly kind: "partial";
+          /** All of it, not only what is new. Empty once the run is over. */
+          readonly text: string;
+          /** Id of the inbound event it will answer. */
+          readonly request?: string;
+      }
+    | {
           readonly kind: "choices";
           readonly text: string;
           readonly choices: ReadonlyArray<Choice>;

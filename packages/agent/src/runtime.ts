@@ -5,6 +5,7 @@ import type {
     Conversation,
     ConversationId,
     EntryId,
+    LiveState,
     SettledSubmissionRecord,
     Submission,
     SubmissionId,
@@ -106,6 +107,13 @@ function failureText(settled: SettledSubmissionRecord): string | undefined {
             ? ""
             : `: ${typeof settled.detail === "string" ? settled.detail : JSON.stringify(settled.detail)}`;
     return `That run failed (${settled.reason}${detail}).`;
+}
+
+/** The answer being written, unless the model is only calling tools or still thinking. */
+function partialText(live: LiveState | undefined): string {
+    const message = live?.generation?.message;
+    const entry = message && { model: [message] };
+    return entry === undefined || callsTools(entry) ? "" : answerText(entry);
 }
 
 /** Prefix a shared-chat message with stable sender metadata; the id is authoritative. */
@@ -303,6 +311,16 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
         }
     }
 
+    /** The chat's oldest open request among the inputs of the run in flight. */
+    function runningRequest(conversationId: ConversationId, live: LiveState | undefined): string | undefined {
+        for (const [id, request] of requests.get(conversationId) ?? []) {
+            if (live?.run?.inputs.includes(id)) {
+                return request;
+            }
+        }
+        return undefined;
+    }
+
     /** Forward finished answers to the chat, from the last one delivered, and record each delivery. */
     async function deliverAnswers(conversation: Conversation, to: Address): Promise<void> {
         let delivered = await conversation.commit(
@@ -348,6 +366,20 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             }
         };
 
+        /** What the chat was last shown of an unfinished answer. */
+        let shown = "";
+        const forwardPartial = async (live: LiveState | undefined): Promise<void> => {
+            const text = partialText(live);
+            const over = live?.run === undefined;
+            // Between two model turns there is nothing new to show, but the run goes on.
+            if (text === shown || (text === "" && !over)) {
+                return;
+            }
+            shown = text;
+            const request = runningRequest(conversation.id, live);
+            await send(to, { kind: "partial", text, ...(request === undefined ? null : { request }) });
+        };
+
         // The watch reports changes only: an answer the last process stored but never sent is
         // already in the first view. Sending it must not hold up startup, only later answers.
         let backlog: Promise<void> | undefined = forward(watch.value)
@@ -359,6 +391,7 @@ export async function createAgentRuntime(options: RuntimeOptions): Promise<Agent
             }
             if (call.kind === "value") {
                 await forward(call.value);
+                await forwardPartial(call.value.docs["pi.live"]);
             }
         });
     }

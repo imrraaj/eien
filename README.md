@@ -160,9 +160,12 @@ quoting its answer; the Telegram layer drops that reply and its placeholder
 instead of posting it.
 
 **Feedback.** As soon as a message is accepted the bot replies with a
-"Thinking…" placeholder and edits that same message with the answer. Telegram
-does not notify for edits, so an answer that took over 15 seconds is sent as a
-new message instead and the placeholder is removed.
+"Thinking…" placeholder. In a private chat the answer then appears while it is
+being written, as a draft that takes the placeholder's place, and is sent as a
+message when it is finished. Groups have no drafts: there the placeholder is
+edited into the finished answer. Telegram does not notify for edits, so an
+answer that took over 15 seconds is sent as a new message instead and the
+placeholder is removed.
 
 **Long pastes.** Telegram splits a text over 4096 characters into several
 messages. The bot waits a second for the rest and treats them as one request, up

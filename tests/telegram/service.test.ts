@@ -94,6 +94,14 @@ async function until(condition: () => boolean): Promise<void> {
     }
 }
 
+/** The calls that change what the chat shows. */
+const visible = (telegram: ReturnType<typeof fakeTelegram>) =>
+    telegram.calls
+        .filter((call) => /^(send|edit|delete)(Rich)?Message/.test(call.method))
+        .map((call) => [call.method, shown(call)]);
+const drafts = (telegram: ReturnType<typeof fakeTelegram>) =>
+    telegram.calls.filter((call) => call.method === "sendRichMessageDraft");
+
 const replyingTo = (text: string) => ({
     reply_to_message: { message_id: 5, date: 0, chat: { id: 7 }, from: { id: 1, is_bot: true }, text },
 });
@@ -325,6 +333,76 @@ describe("telegram service", () => {
             ["deleteMessage", undefined],
         ]);
         expect(calls[1]?.body.reply_parameters).toMatchObject({ message_id: 1 });
+    });
+
+    test("shows an answer while it is written, then sends it as a message", async () => {
+        const { telegram, events, service } = await start({ draftIntervalMs: 20 });
+        telegram.receive({ text: "question" });
+        await until(() => events.length === 1);
+        const request = events[0]!.id;
+        await service.send("7", { kind: "partial", text: "**one**", request });
+        await until(() => drafts(telegram).length === 1);
+        // Only the newest text is worth sending once the interval is over.
+        await service.send("7", { kind: "partial", text: "**one** two", request });
+        await service.send("7", { kind: "partial", text: "**one** two three", request });
+        await until(() => drafts(telegram).length === 2);
+        await service.send("7", { kind: "partial", text: "**one** two three four", request });
+        await service.send("7", { kind: "text", text: "**one** two three four five", request });
+        await service.send("7", { kind: "partial", text: "" });
+        await Bun.sleep(60);
+
+        expect(visible(telegram)).toEqual([
+            ["sendMessage", "Thinking…"],
+            ["sendRichMessageDraft", "one"],
+            ["deleteMessage", undefined],
+            ["sendRichMessageDraft", "one two three"],
+            ["sendRichMessage", "one two three four five"],
+        ]);
+        expect(new Set(drafts(telegram).map((call) => call.body.draft_id)).size).toBe(1);
+        expect(telegram.calls.at(-1)?.body.reply_parameters).toMatchObject({ message_id: 1 });
+    });
+
+    test("keeps the placeholder when Telegram refuses drafts", async () => {
+        const { telegram, events, service } = await start({ draftIntervalMs: 1 });
+        telegram.failures.sendRichMessageDraft = [{ error_code: 400, description: "Bad Request: no drafts here" }];
+        telegram.receive({ text: "question" });
+        await until(() => events.length === 1);
+        const request = events[0]!.id;
+        await service.send("7", { kind: "partial", text: "one", request });
+        await until(() => drafts(telegram).length === 1);
+        await Bun.sleep(20);
+        await service.send("7", { kind: "partial", text: "one two", request });
+        await Bun.sleep(20);
+        await service.send("7", { kind: "text", text: "one two three", request });
+        expect(visible(telegram)).toEqual([
+            ["sendMessage", "Thinking…"],
+            ["sendRichMessageDraft", "one"],
+            ["editMessageText", "one two three"],
+        ]);
+    });
+
+    test("waits as long as Telegram asks before the next draft, but not with the answer", async () => {
+        const { telegram, service } = await start({ draftIntervalMs: 1 });
+        const flood = { error_code: 429, description: "Too Many Requests", parameters: { retry_after: 30 } };
+        telegram.failures.sendRichMessageDraft = [flood];
+        await service.send("7", { kind: "partial", text: "one" });
+        await until(() => drafts(telegram).length === 1);
+        await Bun.sleep(20);
+        await service.send("7", { kind: "partial", text: "one two" });
+        await Bun.sleep(20);
+        await service.send("7", { kind: "text", text: "one two three" });
+        expect(visible(telegram)).toEqual([
+            ["sendRichMessageDraft", "one"],
+            ["sendRichMessage", "one two three"],
+        ]);
+    });
+
+    test("shows no drafts in a group", async () => {
+        const { telegram, service } = await start({ draftIntervalMs: 1 });
+        await service.send("-7", { kind: "partial", text: "one" });
+        await Bun.sleep(20);
+        expect(drafts(telegram)).toEqual([]);
+        expect([service.isShared?.("-7"), service.isShared?.("7")]).toEqual([true, false]);
     });
 
     test("turns an album into one request with every file", async () => {

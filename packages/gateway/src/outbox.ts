@@ -31,6 +31,7 @@ export function scrubDashes(text: string): string {
 function styled(message: OutboundMessage): OutboundMessage {
     switch (message.kind) {
         case "text":
+        case "partial":
         case "choices":
             return { ...message, text: scrubDashes(message.text) };
         case "file":

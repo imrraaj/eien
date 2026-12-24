@@ -13,10 +13,12 @@ import type {
 import { Result } from "better-result";
 import { Api, Bot, InputFile } from "grammy";
 import type { Context } from "grammy";
-import type { InputRichBlock, Message } from "grammy/types";
+import type { Message } from "grammy/types";
 import { downloadAttachment, messageText } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
+import { Drafts } from "./drafts.ts";
 import { plainText, toRichMessages } from "./markdown.ts";
+import type { TextBlock } from "./markdown.ts";
 import { groupGate, withoutPhrase } from "./mentions.ts";
 import type { GroupGateInput } from "./mentions.ts";
 import { forwardedBy, messageLinks, readLinkedMessage } from "./links.ts";
@@ -41,6 +43,10 @@ const SPLIT_TEXT_CHARS = 3000;
 /** How long to wait for the rest of a text that was cut. */
 const SPLIT_WAIT_MS = 1000;
 const TYPING_REFRESH_MS = 4500;
+/** How often an answer being written is updated. Telegram allows about one message per second in a chat. */
+const DRAFT_INTERVAL_MS = 1000;
+/** A draft that takes longer than this is stale; the next one carries newer text. */
+const DRAFT_TIMEOUT_SECONDS = 10;
 /** Requests whose message is remembered; far more than can be waiting for an answer. */
 const MAX_SOURCES = 1000;
 /** Reading more than a few linked messages per input is slow and rarely useful. */
@@ -80,6 +86,8 @@ export interface TelegramOptions {
     retryDelayMs?: number;
     /** Answers slower than this arrive as a new message, which notifies, instead of an edit. */
     notifyAfterMs?: number;
+    /** Shortest time between two updates of an answer being written. */
+    draftIntervalMs?: number;
     log: Logger;
 }
 
@@ -114,7 +122,7 @@ async function sendMarkdown(api: Api, chat: string, text: string, replyTo: numbe
 async function sendRich(
     api: Api,
     chat: string,
-    messages: ReadonlyArray<Array<InputRichBlock>>,
+    messages: ReadonlyArray<Array<TextBlock>>,
     replyTo: number | undefined,
 ): Promise<void> {
     let quote = replyTo;
@@ -149,6 +157,25 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     const sources = new Map<string, number>();
     /** "Thinking…" placeholders waiting to be edited into an answer. */
     const thinking = new Placeholders();
+    const draftApi = new Api(token, { apiRoot, timeoutSeconds: DRAFT_TIMEOUT_SECONDS });
+    /** Answers being written, shown live in private chats; Telegram has no drafts elsewhere. */
+    const drafts = new Drafts({
+        intervalMs: options.draftIntervalMs ?? DRAFT_INTERVAL_MS,
+        onRefused: (chat, error) => log.warn("could not show an answer while it is written", { chat, error }),
+        async send(chat, id, text, request) {
+            // The newest part of an answer that takes several messages.
+            const blocks = toRichMessages(text).at(-1);
+            if (!blocks) {
+                return;
+            }
+            await draftApi.sendRichMessageDraft(Number(chat), id, { blocks });
+            // The draft takes the place of "Thinking…".
+            const placeholder = request === undefined ? undefined : thinking.take(chat, request);
+            if (placeholder !== undefined) {
+                await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+            }
+        },
+    });
     /** Typing loops and slow-run notices for chats with work in flight. */
     const working = new Map<string, () => void>();
     let sink: InboundSink | undefined;
@@ -195,11 +222,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     }
 
     /** Edit a placeholder to the given content. Returns false when Telegram refuses. */
-    async function editThinking(
-        chat: string,
-        messageId: number,
-        content: string | Array<InputRichBlock>,
-    ): Promise<boolean> {
+    async function editThinking(chat: string, messageId: number, content: string | Array<TextBlock>): Promise<boolean> {
         try {
             await delivery.editMessageText(
                 chat,
@@ -215,6 +238,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
     /** Send text in place of the placeholder of `request`, or as a new message when there is none. */
     async function sendAnswer(chat: string, text: string, request: string | undefined): Promise<void> {
+        if (drafts.isFor(chat, request)) {
+            await drafts.end(chat);
+        }
         const waited = request === undefined ? 0 : thinking.age(chat, request);
         const placeholder = request === undefined ? undefined : thinking.take(chat, request);
         if (declinesReply(text)) {
@@ -577,6 +603,13 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         switch (message.kind) {
             case "text":
                 return sendAnswer(chat, message.text, message.request);
+            case "partial":
+                if (message.text === "") {
+                    await drafts.end(chat);
+                } else if (!isShared(chat)) {
+                    drafts.show(chat, message.text, message.request);
+                }
+                return;
             case "choices": {
                 const keyboard = message.choices.map((choice) => [
                     {
@@ -612,6 +645,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             }
             case "status":
                 if (message.status === "idle") {
+                    await drafts.end(chat);
                     stopWorking(chat);
                     scheduleThinkingCleanup(chat);
                 } else if (message.status === "stopped") {
@@ -695,6 +729,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             for (const chat of working.keys()) {
                 stopWorking(chat);
             }
+            await drafts.endAll();
             await bot.stop();
             await polling?.catch(() => undefined);
         },

@@ -1,15 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { InputRichBlock, RichText } from "grammy/types";
+import type { RichText } from "grammy/types";
 import { plainText, toRichMessages } from "../../packages/telegram/src/markdown.ts";
+import type { TextBlock } from "../../packages/telegram/src/markdown.ts";
 
 /** The blocks of an answer that fits one message. */
-function blocksOf(source: string): Array<InputRichBlock> {
+function blocksOf(source: string): Array<TextBlock> {
     const messages = toRichMessages(source);
     expect(messages).toHaveLength(1);
     return messages[0]!;
 }
 
-const paragraph = (text: RichText): Array<InputRichBlock> => [{ type: "paragraph", text }];
+const paragraph = (text: RichText): Array<TextBlock> => [{ type: "paragraph", text }];
 
 describe("inline markdown", () => {
     test("renders bold, italic, strike, and inline code", () => {
