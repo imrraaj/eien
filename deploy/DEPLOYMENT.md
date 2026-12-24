@@ -23,7 +23,7 @@ Telegram uses long polling, so nothing listens for inbound connections.
 
 - Run only one instance per bot token. Stop any local bot first.
 - The server hosts other projects. Do not start, stop, or prune their containers.
-- Never run `RECREATE=1 ./sandbox/bootstrap.sh` here; see [Sandbox](#sandbox).
+- Never run `RECREATE=1 ./extensions/docker/bootstrap.sh` here; see [Sandbox](#sandbox).
 - Removing `agent-1` destroys `/work`.
 
 ## Update the code
@@ -83,7 +83,7 @@ deployed.
      runuser -u eien -- /opt/eien-bin/docker exec agent-1 id'
    ```
 
-If the commit changes `sandbox/Dockerfile`, also follow [Sandbox](#sandbox). If
+If the commit changes `extensions/docker/image/Dockerfile`, also follow [Sandbox](#sandbox). If
 it adds environment variables, follow [Secrets and models](#secrets-and-models).
 
 Interrupted runs resume after the restart.
@@ -151,7 +151,7 @@ read `/opt`:
 ```bash
 ssh contabo 'bash -s' <<'REMOTE'
 set -e
-docker build --build-arg INSTALL_BROWSER=1 -t eien/sandbox:local - < /opt/eien/sandbox/Dockerfile
+docker build --build-arg INSTALL_BROWSER=1 -t eien/sandbox:local - < /opt/eien/extensions/docker/image/Dockerfile
 docker build -t eien/sandbox:nosuid - <<'DOCKERFILE'
 FROM eien/sandbox:local
 USER root
@@ -191,7 +191,7 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
    restart), then:
 
    ```bash
-   ssh contabo 'cd /opt/eien && runuser -u eien -- cp .env.docker.example .env.docker &&
+   ssh contabo 'cd /opt/eien && runuser -u eien -- cp extensions/docker/.env.example .env.docker &&
      runuser -u eien -- env HOME=/var/lib/eien/home bun install --frozen-lockfile'
    ```
 
@@ -230,6 +230,7 @@ Only for rebuilding the server. Requires `bun`, `rsync`, `curl`, and snap Docker
    cat > /var/lib/eien/runtime.env <<'EOS'
    STATE_DIR=/var/lib/eien/state
    HOME=/var/lib/eien/home
+   EXTENSIONS=./extensions/docker
    SANDBOX_DRIVER=docker
    SANDBOX_DOCKER_IMAGE=eien/sandbox:nosuid
    SBX_NAME=agent-1
