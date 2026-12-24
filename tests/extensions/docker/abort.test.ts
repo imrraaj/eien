@@ -1,36 +1,16 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DockerSandbox } from "../../packages/sandbox/src/docker.ts";
-
-/** Runs `docker exec` commands as local processes, with the environment and signals of the real thing. */
-const FAKE_DOCKER = `#!/usr/bin/env bash
-case "$1" in
-    --version) echo fake; exit ;;
-    inspect) echo true; exit ;;
-esac
-shift
-while true; do
-    case "$1" in
-        -i) shift ;;
-        -w) shift 2 ;;
-        -e) export "$2"; shift 2 ;;
-        *) break ;;
-    esac
-done
-shift
-# A process of its own: killing the CLI must not be what ends the command.
-setsid --wait "$@"
-`;
+import { DockerSandbox } from "../../../extensions/docker/sandbox.ts";
+import { installFakeDocker } from "./fake-docker.ts";
 
 let dir: string;
 const path = process.env.PATH;
 
 beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "eien-docker-"));
-    await writeFile(join(dir, "docker"), FAKE_DOCKER);
-    await chmod(join(dir, "docker"), 0o755);
+    await installFakeDocker(dir);
     process.env.PATH = `${dir}:${path}`;
 });
 afterAll(async () => {

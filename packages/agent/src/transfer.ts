@@ -1,16 +1,10 @@
 import { formatBytes, type Attachment, type DeliveryFailed, type OutboundMessage } from "@eien/core";
-import {
-    makeSandboxDir,
-    resolveInRoot,
-    statSandboxFile,
-    type CommandFailed,
-    type InvalidPath,
-    type Sandbox,
-} from "@eien/sandbox";
+import { commandFailed, shellQuote, type CommandFailed, type Sandbox } from "@eien/sandbox";
 import { Result, TaggedError } from "better-result";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { resolvePath, type InvalidPath } from "./files.ts";
 
 /** Moving files between the host and the sandbox, in both directions. */
 
@@ -19,6 +13,27 @@ export class NotAFile extends TaggedError("NotAFile")<{ path: string; message: s
 
 /** `send_file` from a conversation no chat owns (subagents report through their parent). */
 export class NoChat extends TaggedError("NoChat")<{ message: string }> {}
+
+/** Stat a path inside the sandbox. */
+async function statSandboxFile(
+    sandbox: Sandbox,
+    remotePath: string,
+): Promise<Result<{ type: string; size: number }, CommandFailed>> {
+    const run = await sandbox.exec(`stat -Lc '%F|%s' -- ${shellQuote(remotePath)}`, { timeoutMs: 15_000 });
+    if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, `cannot stat ${remotePath}`));
+
+    const [rawType, rawSize] = run.output.trim().split("|");
+    const size = Number(rawSize);
+    return Result.ok({ type: (rawType ?? "").toLowerCase(), size: Number.isFinite(size) ? size : 0 });
+}
+
+/** Create a directory (and parents) inside the sandbox. */
+async function makeSandboxDir(sandbox: Sandbox, dir: string): Promise<Result<void, CommandFailed>> {
+    const run = await sandbox.exec(`mkdir -p -- ${shellQuote(dir)}`, { timeoutMs: 15_000 });
+    return run.exitCode === 0
+        ? Result.ok(undefined)
+        : Result.err(commandFailed(run.exitCode, run.output, `could not create ${dir}`));
+}
 
 /**
  * Copy attachments into `<root>/uploads` and return the message the model sees:
@@ -58,7 +73,7 @@ export function exportFile(
     send: (message: OutboundMessage) => Promise<Result<void, DeliveryFailed>>,
 ): Promise<Result<string, InvalidPath | CommandFailed | NotAFile | DeliveryFailed>> {
     return Result.gen(async function* () {
-        const remotePath = yield* resolveInRoot(sandbox.root, path);
+        const remotePath = yield* resolvePath(sandbox.root, path);
         const info = yield* Result.await(statSandboxFile(sandbox, remotePath));
         if (!info.type.includes("regular")) {
             yield* new NotAFile({ path: remotePath, message: `${remotePath} is not a regular file (${info.type})` });

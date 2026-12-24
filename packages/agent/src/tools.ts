@@ -1,8 +1,9 @@
 import { defineTool, type ConversationId } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { editText, readText, writeText, type Sandbox } from "@eien/sandbox";
+import type { Sandbox } from "@eien/sandbox";
 import type { Result } from "better-result";
-import { fromResult, toolResult } from "./tool-result.ts";
+import { editText, readText, writeText } from "./files.ts";
+import { fromResult, shorten, toolResult } from "./tool-result.ts";
 import { createWebClient, type WebOptions } from "./web.ts";
 
 const MAX_COMMAND_SECONDS = 900;
@@ -36,7 +37,7 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
             const suffix = run.timedOut ? `\n(command timed out after ${seconds}s)` : "";
             // A non-zero exit is information for the model, not a tool failure in our sense.
             return toolResult(
-                `exit code: ${run.exitCode}\n${run.output.trim() || "(no output)"}${suffix}`,
+                `exit code: ${run.exitCode}\n${shorten(run.output.trim()) || "(no output)"}${suffix}`,
                 run.exitCode !== 0 || run.timedOut,
             );
         },
@@ -45,7 +46,7 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
     const read = defineTool({
         name: "read",
         description:
-            "Read a UTF-8 text file from the sandbox workspace: `limit` lines (default 400, at most 2000) from line `offset`.",
+            "Read a UTF-8 text file from the sandbox: `limit` lines (default 400, at most 2000) from line `offset`. Relative paths start at the workspace root.",
         parameters: obj({ path: str(), offset: opt(num()), limit: opt(num()) }),
         execute: async (args) =>
             fromResult(
@@ -59,7 +60,8 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
 
     const write = defineTool({
         name: "write",
-        description: "Create or overwrite a UTF-8 text file in the sandbox workspace.",
+        description:
+            "Create or overwrite a UTF-8 text file in the sandbox. Relative paths start at the workspace root.",
         parameters: obj({ path: str(), content: str() }),
         execute: async (args) => fromResult(await writeText(sandbox, args.path, args.content)),
     });
@@ -78,7 +80,7 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
 
     const sendFile = defineTool({
         name: "send_file",
-        description: "Send a file from the sandbox workspace to the user in the current chat.",
+        description: "Send a file from the sandbox to the user in the current chat.",
         parameters: obj({ path: str(), caption: opt(str()) }),
         execute: async (args, api) =>
             fromResult(await deliverFile(api.conversationId, args.path, args.caption?.trim() || undefined)),

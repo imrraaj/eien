@@ -1,15 +1,25 @@
+import {
+    AGENT_BROWSER_MANUAL,
+    DEFAULT_TIMEOUT_MS,
+    commandFailed,
+    copyOrThrow,
+    runProcess,
+    shellQuote,
+    type CopyOptions,
+    type ExecOptions,
+    type ExecResult,
+    type SandboxBackend,
+    type SandboxContext,
+} from "@eien/extensions";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { dirname, posix } from "node:path";
-import { Result } from "better-result";
-import type { CommandFailed } from "./errors.ts";
-import { commandFailed } from "./errors.ts";
-import { resolveInRoot } from "./paths.ts";
-import { runCopy, runProcess, shellQuote } from "./process.ts";
-import type { CopyOptions, DockerOptions, ExecOptions, ExecResult, Sandbox } from "./types.ts";
+import { posix } from "node:path";
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+/** What bootstrap.sh installs. */
+const TOOLCHAIN =
+    "The sandbox has ffmpeg, ImageMagick (magick/convert), pandoc, poppler, python3, git, curl, jq, ripgrep, and a headless Chrome. Install Python packages with `pip install --user` and Node CLIs with `npm install -g`; the sandbox is unprivileged, so apt-get is not available. Avoid downloading and running untrusted binaries. The sandbox clock is UTC.";
+const MANUAL = `${TOOLCHAIN}\n\n${AGENT_BROWSER_MANUAL}`;
+
 /** Let the in-container `timeout` fire before the Docker CLI is killed. */
 const EXEC_GRACE_MS = 15_000;
 const DOCKER_TIMEOUT_MS = 20_000;
@@ -18,6 +28,22 @@ const START_TIMEOUT_MS = 120_000;
 const ABORT_GRACE_MS = 8_000;
 /** Marks the processes of one exec, so that exactly those can be stopped. */
 const EXEC_ID = "EIEN_EXEC";
+
+export interface DockerOptions {
+    /** Image the sandbox container runs; the default is built by bootstrap.sh. */
+    image: string;
+    /** "bridge" keeps Docker networking; "none" isolates the container. */
+    network: "bridge" | "none";
+}
+
+/** Read the driver's settings from the environment. Bad values throw: the gateway should not start with them. */
+export function dockerOptions(env: SandboxContext["env"]): DockerOptions {
+    const network = env.SANDBOX_DOCKER_NETWORK?.trim() || "bridge";
+    if (network !== "bridge" && network !== "none") {
+        throw new Error(`SANDBOX_DOCKER_NETWORK must be "bridge" or "none", not "${network}"`);
+    }
+    return { image: env.SANDBOX_DOCKER_IMAGE?.trim() || "eien/sandbox:local", network };
+}
 
 /** `docker exec` argv for one fresh `bash -lc` inside the long-lived container. Exported for tests. */
 export function dockerExecArgs(
@@ -109,8 +135,9 @@ export function dockerCopyOutArgs(name: string, remotePath: string, localPath: s
  * filesystem and background processes alive; every command is a fresh
  * `docker exec ... bash -lc`.
  */
-export class DockerSandbox implements Sandbox {
-    readonly driver = "docker";
+export class DockerSandbox implements SandboxBackend {
+    readonly manual = MANUAL;
+    readonly handlesTimeout = true;
     readonly name: string;
     readonly root: string;
     readonly options: DockerOptions;
@@ -122,8 +149,6 @@ export class DockerSandbox implements Sandbox {
         this.name = config.name;
         this.root = config.root;
         this.options = config.docker;
-
-        if (!this.root.startsWith("/")) throw new Error(`sandbox workspace root must be absolute: ${this.root}`);
 
         const probe = spawnSync("docker", ["--version"], { encoding: "utf8" });
         if (probe.error || probe.status !== 0) {
@@ -204,7 +229,6 @@ export class DockerSandbox implements Sandbox {
                 timeoutMs: timeoutSec * 1_000 + EXEC_GRACE_MS,
                 signal: giveUp.signal,
                 stdin: options.stdin,
-                maxOutput: options.maxOutput,
             },
         ).finally(() => options.signal?.removeEventListener("abort", onAbort));
 
@@ -226,44 +250,25 @@ export class DockerSandbox implements Sandbox {
         };
     }
 
-    async copyIn(
-        localPath: string,
-        remotePath: string,
-        options: CopyOptions = {},
-    ): Promise<Result<void, CommandFailed>> {
-        const resolved = resolveInRoot(this.root, remotePath);
-        if (resolved.isErr()) return Result.err(commandFailed(1, resolved.error.message, "invalid sandbox path"));
-
-        await this.ensure();
-        const parent = posix.dirname(resolved.value);
+    async copyIn(localPath: string, remotePath: string, options: CopyOptions = {}): Promise<void> {
+        const parent = posix.dirname(remotePath);
         const made = await this.exec(`mkdir -p -- ${shellQuote(parent)}`, { timeoutMs: 15_000 });
-        if (made.exitCode !== 0) {
-            return Result.err(commandFailed(made.exitCode, made.output, `could not create ${parent}`));
-        }
-        return runCopy("docker", dockerCopyInArgs(this.name, localPath, resolved.value), options);
+        if (made.exitCode !== 0) throw commandFailed(made.exitCode, made.output, `could not create ${parent}`);
+        await copyOrThrow("docker", dockerCopyInArgs(this.name, localPath, remotePath), options);
     }
 
-    async copyOut(
-        remotePath: string,
-        localPath: string,
-        options: CopyOptions = {},
-    ): Promise<Result<void, CommandFailed>> {
-        const resolved = resolveInRoot(this.root, remotePath);
-        if (resolved.isErr()) return Result.err(commandFailed(1, resolved.error.message, "invalid sandbox path"));
-
-        await this.ensure();
+    async copyOut(remotePath: string, localPath: string, options: CopyOptions = {}): Promise<void> {
         const temp = `/tmp/eien-out-${randomUUID()}`;
         try {
             // Dereference symlinks inside the container before handing the file
             // to `docker cp`, so the host never receives a link to a host path.
-            const prepared = await this.exec(`cp -L -R -p -f -- ${shellQuote(resolved.value)} ${shellQuote(temp)}`, {
+            const prepared = await this.exec(`cp -L -R -p -f -- ${shellQuote(remotePath)} ${shellQuote(temp)}`, {
                 timeoutMs: 60_000,
             });
             if (prepared.exitCode !== 0) {
-                return Result.err(commandFailed(prepared.exitCode, prepared.output, `cannot read ${resolved.value}`));
+                throw commandFailed(prepared.exitCode, prepared.output, `cannot read ${remotePath}`);
             }
-            await mkdir(dirname(localPath), { recursive: true });
-            return await runCopy("docker", dockerCopyOutArgs(this.name, temp, localPath), options);
+            await copyOrThrow("docker", dockerCopyOutArgs(this.name, temp, localPath), options);
         } finally {
             await this.exec(`rm -rf -- ${shellQuote(temp)}`, { timeoutMs: 15_000 }).catch(() => undefined);
         }

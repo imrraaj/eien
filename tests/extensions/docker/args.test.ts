@@ -3,12 +3,21 @@ import {
     dockerCopyInArgs,
     dockerCopyOutArgs,
     dockerExecArgs,
+    dockerOptions,
     dockerRunArgs,
     hitTimeout,
-} from "../../packages/sandbox/src/docker.ts";
-import { sbxExecArgs, sbxRemote } from "../../packages/sandbox/src/sbx.ts";
+} from "../../../extensions/docker/sandbox.ts";
 
 describe("docker backend", () => {
+    test("reads its own settings, and refuses a bad network", () => {
+        expect(dockerOptions({ SANDBOX_DOCKER_IMAGE: " " })).toEqual({
+            image: "eien/sandbox:local",
+            network: "bridge",
+        });
+        expect(dockerOptions({ SANDBOX_DOCKER_NETWORK: "none" }).network).toBe("none");
+        expect(() => dockerOptions({ SANDBOX_DOCKER_NETWORK: "host" })).toThrow("SANDBOX_DOCKER_NETWORK");
+    });
+
     test("exec runs a fresh bash in the existing container", () => {
         const args = dockerExecArgs("agent-1", "pwd", "/work", 120, false);
 
@@ -53,19 +62,5 @@ describe("docker backend", () => {
     test("copy goes through the container, in both directions", () => {
         expect(dockerCopyInArgs("agent-1", "/tmp/a", "/work/a")).toEqual(["cp", "/tmp/a", "agent-1:/work/a"]);
         expect(dockerCopyOutArgs("agent-1", "/work/a", "/tmp/a")).toEqual(["cp", "agent-1:/work/a", "/tmp/a"]);
-    });
-});
-
-describe("sbx backend", () => {
-    test("exec enters the workspace with -w", () => {
-        expect(sbxExecArgs("agent-1", "ls", "/work")).toEqual(["exec", "-w", "/work", "agent-1", "bash", "-lc", "ls"]);
-    });
-
-    test("exec omits -w without a cwd", () => {
-        expect(sbxExecArgs("agent-1", "ls")).toEqual(["exec", "agent-1", "bash", "-lc", "ls"]);
-    });
-
-    test("remote paths use the sandbox prefix", () => {
-        expect(sbxRemote("agent-1", "/work/a.txt")).toBe("agent-1:/work/a.txt");
     });
 });

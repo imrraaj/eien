@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runCopy, runProcess } from "../../packages/sandbox/src/process.ts";
+import { runCopy, runProcess } from "../../packages/extensions/src/cli.ts";
 
 describe("runCopy", () => {
     test("succeeds on exit 0", async () => {
@@ -40,7 +40,7 @@ describe("runProcess", () => {
     });
 
     test("returns output within the budget unchanged", async () => {
-        const run = await runProcess("bash", ["-c", "seq 1 120000"], { maxOutput: 1_000_000 });
+        const run = await runProcess("bash", ["-c", "seq 1 120000"]);
         expect(run.truncated).toBe(false);
         expect(run.output).toBe(`${Array.from({ length: 120_000 }, (_, index) => index + 1).join("\n")}\n`);
     });

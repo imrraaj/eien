@@ -3,9 +3,9 @@ import { Result } from "better-result";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { editText, readText, writeText } from "../../packages/sandbox/src/files.ts";
-import { statSandboxFile } from "../../packages/sandbox/src/copy.ts";
-import { runProcess } from "../../packages/sandbox/src/process.ts";
+import { editText, readText, resolvePath, writeText } from "../../packages/agent/src/files.ts";
+import { shorten } from "../../packages/agent/src/tool-result.ts";
+import { runProcess } from "../../packages/extensions/src/cli.ts";
 import type { CopyOptions, ExecOptions, ExecResult, Sandbox } from "../../packages/sandbox/src/types.ts";
 
 const ok = (output = ""): ExecResult => ({
@@ -37,6 +37,14 @@ class FakeSandbox implements Sandbox {
 }
 
 describe("file helpers", () => {
+    test("resolvePath starts relative paths at the root and leaves absolute ones alone", () => {
+        const resolved = (path: string) => resolvePath("/work", path).unwrap();
+        expect(resolved("repo/../notes.txt")).toBe("/work/notes.txt");
+        expect(resolved("/tmp/chart.png")).toBe("/tmp/chart.png");
+        expect(resolved("../tmp/chart.png")).toBe("/tmp/chart.png");
+        expect(resolvePath("/work", "").isErr()).toBe(true);
+    });
+
     test("readText resolves against the sandbox root", async () => {
         const sandbox = new FakeSandbox(() => ok("one\ntwo\n"));
         const result = (await readText(sandbox, "notes.txt")).unwrap();
@@ -59,9 +67,24 @@ describe("file helpers", () => {
         expect(await lines("a\n… cut …\nz", true)).toEqual([10, 59]);
     });
 
-    test("readText rejects paths outside the root before running anything", async () => {
+    test("readText shortens a long excerpt but counts all its lines", async () => {
+        const sandbox = new FakeSandbox(() => ok(`${"x".repeat(99)}\n`.repeat(1_000)));
+        const read = (await readText(sandbox, "x", { limit: 1_000 })).unwrap();
+        expect(read.text.length).toBeLessThan(33_000);
+        expect(read).toMatchObject({ endLine: 1_000, truncated: true });
+    });
+
+    test("shorten keeps both ends", () => {
+        expect(shorten("short")).toBe("short");
+        const text = shorten(`FIRST${"x".repeat(100_000)}LAST`);
+        expect(text.length).toBeLessThan(33_000);
+        expect(text.startsWith("FIRST")).toBe(true);
+        expect(text.endsWith("LAST")).toBe(true);
+    });
+
+    test("readText rejects a malformed path before running anything", async () => {
         const sandbox = new FakeSandbox();
-        const result = await readText(sandbox, "../../etc/passwd");
+        const result = await readText(sandbox, "a\0b");
         expect(result.isErr() && result.error._tag).toBe("InvalidPath");
         expect(sandbox.calls).toHaveLength(0);
     });
@@ -130,10 +153,5 @@ describe("file helpers", () => {
         expect(missing.isErr() && missing.error).toMatchObject({ _tag: "EditFailed", reason: "not_found" });
         expect(empty.isErr() && empty.error).toMatchObject({ _tag: "EditFailed", reason: "empty" });
         expect(sandbox.calls.every((call) => call.options?.stdin === undefined)).toBe(true);
-    });
-
-    test("statSandboxFile parses type and size", async () => {
-        const sandbox = new FakeSandbox(() => ok("regular file|1234\n"));
-        expect((await statSandboxFile(sandbox, "/work/a.bin")).unwrap()).toEqual({ type: "regular file", size: 1234 });
     });
 });

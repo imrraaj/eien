@@ -4,12 +4,12 @@
 # and runs `docker exec ... bash -lc` for each tool call.
 #
 # Usage:
-#   ./sandbox/bootstrap.sh
-#   INSTALL_BROWSER=0 ./sandbox/bootstrap.sh   # skip Chrome (~1 GB)
-#   RECREATE=1 ./sandbox/bootstrap.sh          # rebuild and replace the container
+#   ./extensions/docker/bootstrap.sh
+#   INSTALL_BROWSER=0 ./extensions/docker/bootstrap.sh   # skip Chrome (~1 GB)
+#   RECREATE=1 ./extensions/docker/bootstrap.sh          # rebuild and replace the container
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 # Backend settings live in .env.docker so the shell and the bot agree.
 if [[ -f .env.docker ]]; then
@@ -33,7 +33,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 echo "==> building $IMAGE"
-docker build --build-arg "INSTALL_BROWSER=$INSTALL_BROWSER" -t "$IMAGE" ./sandbox
+docker build --build-arg "INSTALL_BROWSER=$INSTALL_BROWSER" -t "$IMAGE" ./extensions/docker/image
 
 if [[ "${RECREATE:-0}" == "1" ]]; then
   echo "==> replacing container $CONTAINER"

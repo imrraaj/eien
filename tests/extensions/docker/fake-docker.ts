@@ -1,0 +1,29 @@
+import { chmod, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+/** Runs `docker exec` commands as local processes, with the environment and signals of the real thing. */
+const FAKE_DOCKER = `#!/usr/bin/env bash
+case "$1" in
+    --version) echo fake; exit ;;
+    inspect) echo true; exit ;;
+    cp) exec cp -- "\${2#box:}" "\${3#box:}" ;;
+esac
+shift
+while true; do
+    case "$1" in
+        -i) shift ;;
+        -w) cd "$2" 2>/dev/null; shift 2 ;;
+        -e) export "$2"; shift 2 ;;
+        *) break ;;
+    esac
+done
+shift
+# A process of its own: killing the CLI must not be what ends the command.
+setsid --wait "$@"
+`;
+
+/** Put a `docker` for a container named "box" in `dir`. */
+export async function installFakeDocker(dir: string): Promise<void> {
+    await writeFile(join(dir, "docker"), FAKE_DOCKER);
+    await chmod(join(dir, "docker"), 0o755);
+}

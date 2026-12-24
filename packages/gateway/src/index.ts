@@ -6,9 +6,10 @@ import {
     loadSoul,
     operatingManual,
 } from "@eien/agent";
-import { createLogger, loadEnv, type Env, type InboundEvent, type InputService, type OutputService } from "@eien/core";
+import { createLogger, loadEnv, type InboundEvent, type InputService, type OutputService } from "@eien/core";
+import { loadExtensions } from "@eien/extensions";
 import { createLlm, type ModelSelection } from "@eien/llm";
-import { createSandbox, type SandboxConfig } from "@eien/sandbox";
+import { SandboxRegistry } from "@eien/sandbox";
 import { createTelegramService } from "@eien/telegram";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -39,21 +40,6 @@ const HELP = [
     ...COMMANDS.map(({ name, usage, description }) => `/${name}${usage ? ` ${usage}` : ""}: ${description}`),
 ].join("\n");
 
-function sandboxConfig(env: Env): SandboxConfig {
-    if (env.SANDBOX_DRIVER === "docker") {
-        return {
-            driver: "docker",
-            name: env.SBX_NAME,
-            root: env.SBX_WORKDIR,
-            docker: {
-                image: env.SANDBOX_DOCKER_IMAGE,
-                network: env.SANDBOX_DOCKER_NETWORK,
-            },
-        };
-    }
-    return { driver: "sbx", name: env.SBX_NAME, root: env.SBX_WORKDIR };
-}
-
 async function main(): Promise<void> {
     const env = loadEnv();
     const log = createLogger({ level: env.LOG_LEVEL, bindings: { service: "gateway" } });
@@ -64,10 +50,18 @@ async function main(): Promise<void> {
 
     const llm = createLlm(env);
     for (const missing of llm.missingKeys) log.warn("provider has no API key: its variable is not set", missing);
-    const sandbox = createSandbox(sandboxConfig(env));
+    const sandboxes = new SandboxRegistry();
+    await loadExtensions(env.EXTENSIONS, { sandboxes, baseDir: process.cwd(), log });
+    const sandbox = await sandboxes.create(env.SANDBOX_DRIVER, {
+        name: env.SBX_NAME,
+        root: env.SBX_WORKDIR,
+        env: process.env,
+        stateDir: resolve(env.STATE_DIR, "sandbox", env.SANDBOX_DRIVER),
+        log: log.child({ sandbox: env.SANDBOX_DRIVER }),
+    });
     const storagePath = `${env.STATE_DIR}/eien.sqlite`;
     const memory = new MemoryStore(resolve(env.MEMORY_PATH ?? join(env.STATE_DIR, "memory.md")), env.MEMORY_MAX_BYTES);
-    const manual = operatingManual(sandbox.name, sandbox.root);
+    const manual = operatingManual(sandbox.name, sandbox.root, sandbox.manual);
     const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${manual}`;
 
     // Services register before the runtime opens, so reattached chats get their prompt hints.

@@ -6,11 +6,11 @@
 # never LLM or other service credentials.
 #
 # This is the Docker Sandboxes (sbx) backend. It needs KVM on the host. For a
-# VPS without KVM use ./sandbox/bootstrap.sh (Docker) instead.
+# VPS without KVM use ./extensions/docker/bootstrap.sh (Docker) instead.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-ROOT_DIR="$(cd .. && pwd)"
+ROOT_DIR="$(cd ../.. && pwd)"
 
 # Backend settings live in .env.sbx so the shell and the bot agree.
 if [[ -f "$ROOT_DIR/.env.sbx" ]]; then

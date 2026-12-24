@@ -1,9 +1,26 @@
-import { Result } from "better-result";
+import { commandFailed, shellQuote, type CommandFailed, type Sandbox } from "@eien/sandbox";
+import { Result, TaggedError } from "better-result";
 import { posix } from "node:path";
-import { CommandFailed, EditFailed, InvalidPath, commandFailed } from "./errors.ts";
-import { resolveInRoot } from "./paths.ts";
-import { shellQuote } from "./process.ts";
-import type { Sandbox } from "./types.ts";
+import { shorten } from "./tool-result.ts";
+
+/** The read, write, and edit tools, built on running commands in the sandbox. */
+
+/** A model-supplied path that is empty or has a NUL byte. */
+export class InvalidPath extends TaggedError("InvalidPath")<{ path: string; message: string }> {}
+
+/** `editText` refused to edit. */
+export class EditFailed extends TaggedError("EditFailed")<{
+    path: string;
+    reason: "empty" | "not_found" | "ambiguous" | "too_large";
+    message: string;
+}> {}
+
+/** Make a path absolute, with relative ones starting at the workspace root. It may be anywhere in the sandbox. */
+export function resolvePath(root: string, path: string): Result<string, InvalidPath> {
+    return !path || path.includes("\0")
+        ? Result.err(new InvalidPath({ path, message: "invalid path" }))
+        : Result.ok(posix.resolve(root, path));
+}
 
 export interface ReadOptions {
     offset?: number;
@@ -25,7 +42,7 @@ export async function readText(
     path: string,
     options: ReadOptions = {},
 ): Promise<Result<ReadResult, InvalidPath | CommandFailed>> {
-    const resolved = resolveInRoot(sandbox.root, path);
+    const resolved = resolvePath(sandbox.root, path);
     if (resolved.isErr()) return resolved;
     const absolute = resolved.value;
     const start = Math.max(1, Math.trunc(options.offset ?? 1));
@@ -38,10 +55,17 @@ export async function readText(
     );
     if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, "read failed"));
 
+    const shown = shorten(run.output);
     // Truncated output is missing its middle, so only a complete one can be counted.
     const lines = run.output === "" ? 0 : run.output.replace(/\n$/, "").split("\n").length;
     const endLine = run.truncated ? end : start + lines - 1;
-    return Result.ok({ path: absolute, text: run.output, startLine: start, endLine, truncated: run.truncated });
+    return Result.ok({
+        path: absolute,
+        text: shown,
+        startLine: start,
+        endLine,
+        truncated: run.truncated || shown !== run.output,
+    });
 }
 
 export async function writeText(
@@ -50,7 +74,7 @@ export async function writeText(
     content: string,
     options: { signal?: AbortSignal } = {},
 ): Promise<Result<string, InvalidPath | CommandFailed>> {
-    const resolved = resolveInRoot(sandbox.root, path);
+    const resolved = resolvePath(sandbox.root, path);
     if (resolved.isErr()) return resolved;
     const absolute = resolved.value;
 
@@ -65,9 +89,6 @@ export async function writeText(
     if (run.exitCode !== 0) return Result.err(commandFailed(run.exitCode, run.output, "write failed"));
     return Result.ok(`wrote ${Buffer.byteLength(content)} bytes to ${absolute}`);
 }
-
-/** Largest file `editText` rewrites; it must fit the exec capture whole. */
-const MAX_EDIT_BYTES = 1_000_000;
 
 export interface EditResult {
     path: string;
@@ -89,11 +110,11 @@ export function editText(
         if (!oldText) yield* new EditFailed({ path, reason: "empty", message: "old text must not be empty" });
 
         // The whole file, never a line window: what is read here is what gets written back.
-        const absolute = yield* resolveInRoot(sandbox.root, path);
+        const absolute = yield* resolvePath(sandbox.root, path);
         const file = shellQuote(absolute);
         const run = await sandbox.exec(
             `test -f ${file} || { echo "not a readable file" >&2; exit 2; }; cat -- ${file}`,
-            { signal: options.signal, timeoutMs: 30_000, maxOutput: MAX_EDIT_BYTES },
+            { signal: options.signal, timeoutMs: 30_000 },
         );
         if (run.exitCode !== 0) yield* commandFailed(run.exitCode, run.output, "read failed");
         if (run.truncated) {

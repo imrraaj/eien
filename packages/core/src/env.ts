@@ -14,17 +14,22 @@ const textWithDefault = (fallback: string) =>
 const intWithDefault = (fallback: number) =>
     z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(fallback));
 
+const commaSeparated = (fallback = "") =>
+    z.preprocess(
+        emptyToUndefined,
+        z
+            .string()
+            .default(fallback)
+            .transform((value) =>
+                value
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+            ),
+    );
+
 /** Comma-separated Telegram user IDs -> string[] (numeric IDs only). */
-const telegramUserIds = z
-    .string()
-    .default("")
-    .transform((value) =>
-        value
-            .split(",")
-            .map((id) => id.trim())
-            .filter(Boolean),
-    )
-    .pipe(z.array(z.string().regex(/^\d+$/, "must be a numeric Telegram user ID")));
+const telegramUserIds = commaSeparated().pipe(z.array(z.string().regex(/^\d+$/, "must be a numeric Telegram user ID")));
 
 /**
  * Environment schema. Secrets stay optional so infrastructure-only processes
@@ -71,12 +76,10 @@ const envSchema = z.object({
 
     SBX_NAME: textWithDefault("agent-1"),
     SBX_WORKDIR: textWithDefault("/work"),
-    /** "docker" for a persistent Linux container, "sbx" for Docker Sandboxes on KVM hosts. */
-    SANDBOX_DRIVER: enumWithDefault(["docker", "sbx"], "docker"),
-    /** Image the Docker sandbox container runs; built by sandbox/bootstrap.sh. */
-    SANDBOX_DOCKER_IMAGE: textWithDefault("eien/sandbox:local"),
-    /** "bridge" keeps Docker networking; "none" isolates the sandbox. */
-    SANDBOX_DOCKER_NETWORK: enumWithDefault(["bridge", "none"], "bridge"),
+    /** A driver registered by one of the EXTENSIONS. Drivers read their own settings. */
+    SANDBOX_DRIVER: textWithDefault("docker"),
+    /** Extension files or packages to load at startup. They run on the host with the gateway's privileges. */
+    EXTENSIONS: commaSeparated("./extensions/docker"),
     MAX_AGENT_STEPS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(100).default(100)),
 
     EXA_MCP_URL: textWithDefault("https://mcp.exa.ai/mcp"),

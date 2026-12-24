@@ -47,9 +47,9 @@ describe("exportFile", () => {
 
     test("passes each failure through as a typed error", async () => {
         const never = async () => Result.ok(undefined);
-        const escape = await exportFile(
+        const malformed = await exportFile(
             sandbox(() => run("")),
-            "../x",
+            "a\0b",
             undefined,
             never,
         );
@@ -71,7 +71,7 @@ describe("exportFile", () => {
             undefined,
             async () => Result.err(new DeliveryFailed({ service: "test", reason: "too_large", message: "too big" })),
         );
-        expect([escape, missing, directory, tooLarge].map((result) => result.isErr() && result.error._tag)).toEqual([
+        expect([malformed, missing, directory, tooLarge].map((result) => result.isErr() && result.error._tag)).toEqual([
             "InvalidPath",
             "CommandFailed",
             "NotAFile",

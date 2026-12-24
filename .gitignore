@@ -13,8 +13,6 @@ dist/
 models.json
 models.*.json
 !models.example.json
-!.env.docker.example
-!.env.sbx.example
 
 # runtime state
 logs/

@@ -15,7 +15,7 @@ DATA_DIR="${EIEN_DATA_DIR:-/var/lib/eien}"
 
 # Docker settings live in .env.docker; create it on a fresh checkout.
 if [[ ! -f .env.docker ]]; then
-  cp .env.docker.example .env.docker
+  cp extensions/docker/.env.example .env.docker
 fi
 if [[ -f .env.docker ]]; then
   set -a
@@ -93,12 +93,13 @@ echo "==> building the sandbox image and container"
 SANDBOX_DOCKER_IMAGE="$IMAGE" \
   SBX_NAME="$CONTAINER" \
   INSTALL_BROWSER="${INSTALL_BROWSER:-1}" \
-  "$ROOT/sandbox/bootstrap.sh"
+  "$ROOT/extensions/docker/bootstrap.sh"
 
 echo "==> writing runtime overrides"
 cat > "$DATA_DIR/runtime.env" <<EOF
 STATE_DIR=$DATA_DIR/state
 HOME=$DATA_DIR/home
+EXTENSIONS=./extensions/docker
 SANDBOX_DRIVER=docker
 SANDBOX_DOCKER_IMAGE=$IMAGE
 SBX_NAME=$CONTAINER
@@ -147,7 +148,7 @@ eien is running as $TARGET_USER.
 State lives in $DATA_DIR. The sandbox container "$CONTAINER" and its /work
 filesystem stay in Docker across gateway restarts. Rebuild and replace it with:
 
-  RECREATE=1 ./sandbox/bootstrap.sh
+  RECREATE=1 ./extensions/docker/bootstrap.sh
 
 The gateway has access to the Docker socket (root-equivalent on the host).
 Keep that in mind before exposing the bot to untrusted users.

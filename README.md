@@ -15,7 +15,7 @@ control-plane memory tools.
  ...      ─┘   commands   (@eien/agent)   (gateway)  └─> ...
                               │
                               ├─ pi-durable + SQLite (state/eien.sqlite)
-                              └─ sandbox (Docker container, or sbx microVM)
+                              └─ sandbox (a connector in extensions/; Docker by default)
 ```
 
 The agent loop knows only **addresses** (`{ service, chat }`), never the
@@ -42,9 +42,9 @@ Adding a service means implementing both interfaces and listing it in `services`
 
 ```bash
 cp .env.example .env                 # shared: LLM + Telegram
-cp .env.docker.example .env.docker   # or .env.sbx.example
+cp extensions/docker/.env.example .env.docker
 bun install
-./sandbox/bootstrap.sh               # build the image and create the container
+./extensions/docker/bootstrap.sh               # build the image and create the container
 bun run bot:docker
 ```
 
@@ -52,8 +52,7 @@ bun run bot:docker
 `.env` then `.env.sbx`. `bot:docker:dev` and `bot:sbx:dev` are the watch
 variants. `bun run bot` loads only `.env`.
 
-`bootstrap.sh` reads `.env.docker`; `bootstrap-sbx.sh` reads `.env.sbx`. The
-Docker bootstrap needs a running daemon and a user that can talk to it (the
+`bootstrap.sh` reads `.env.docker`. It needs a running daemon and a user that can talk to it (the
 `docker` group). Add `INSTALL_BROWSER=0` to skip Chrome (about 1 GB). For a VPS,
 `./deploy/setup.sh` does this and installs a systemd service.
 
@@ -96,27 +95,28 @@ stay in the gateway process, never in prompts, tool results, or the sandbox.
 Three files, all gitignored:
 
 - `.env` is shared: LLM, Telegram, `STATE_DIR`, logging.
-- `.env.docker` is loaded after `.env` by `bun run bot:docker`, `sandbox/bootstrap.sh`, and the systemd deploy.
-- `.env.sbx` is loaded after `.env` by `bun run bot:sbx` and `sandbox/bootstrap-sbx.sh`.
+- `.env.docker` is loaded after `.env` by `bun run bot:docker`, `extensions/docker/bootstrap.sh`, and the systemd deploy.
+- `.env.sbx` is loaded after `.env` by `bun run bot:sbx` and `extensions/sbx/bootstrap.sh`.
 
-Tracked examples are `.env.example`, `.env.docker.example`, and
-`.env.sbx.example`. Shell environment variables win over all three files.
+Tracked examples are `.env.example` and the `.env.example` in each folder of
+`extensions/`. Shell environment variables win over all three files.
 
-| Variable                     | Default                | Purpose                                              |
-| ---------------------------- | ---------------------- | ---------------------------------------------------- |
-| `STATE_DIR`                  | `state`                | holds `eien.sqlite`                                  |
-| `MEMORY_PATH`                | `$STATE_DIR/memory.md` | control-plane memory file                            |
-| `MEMORY_MAX_BYTES`           | `65536`                | memory file cap                                      |
-| `MAX_AGENT_STEPS`            | `100`                  | model turns per run (hard cap 100)                   |
-| `SOUL_PATH`                  | `prompts/SOUL.md`      | persona file                                         |
-| `SYSTEM_PROMPT`              | unset                  | replaces persona and operating manual entirely       |
-| `SANDBOX_DRIVER`             | `docker`               | `docker` (no KVM) or `sbx` (Docker Sandboxes on KVM) |
-| `SANDBOX_DOCKER_IMAGE`       | `eien/sandbox:local`   | image built by `sandbox/bootstrap.sh`                |
-| `SANDBOX_DOCKER_NETWORK`     | `bridge`               | `bridge` or `none` for the sandbox network           |
-| `SBX_NAME`, `SBX_WORKDIR`    | `agent-1`, `/work`     | container name and workspace                         |
-| `EXA_MCP_URL`, `EXA_API_KEY` | Exa hosted MCP, unset  | web tools; the key only raises limits                |
-| `TIMEZONE`                   | the host's             | your IANA time zone, for reminders and dates         |
-| `LOG_LEVEL`                  | `info`                 | `debug`, `info`, `warn`, `error`                     |
+| Variable                     | Default                | Purpose                                               |
+| ---------------------------- | ---------------------- | ----------------------------------------------------- |
+| `STATE_DIR`                  | `state`                | holds `eien.sqlite`                                   |
+| `MEMORY_PATH`                | `$STATE_DIR/memory.md` | control-plane memory file                             |
+| `MEMORY_MAX_BYTES`           | `65536`                | memory file cap                                       |
+| `MAX_AGENT_STEPS`            | `100`                  | model turns per run (hard cap 100)                    |
+| `SOUL_PATH`                  | `prompts/SOUL.md`      | persona file                                          |
+| `SYSTEM_PROMPT`              | unset                  | replaces persona and operating manual entirely        |
+| `SANDBOX_DRIVER`             | `docker`               | which loaded connector to use                         |
+| `EXTENSIONS`                 | `./extensions/docker`  | comma-separated connector files, folders, or packages |
+| `SANDBOX_DOCKER_IMAGE`       | `eien/sandbox:local`   | image built by `extensions/docker/bootstrap.sh`       |
+| `SANDBOX_DOCKER_NETWORK`     | `bridge`               | `bridge` or `none` for the sandbox network            |
+| `SBX_NAME`, `SBX_WORKDIR`    | `agent-1`, `/work`     | container name and workspace                          |
+| `EXA_MCP_URL`, `EXA_API_KEY` | Exa hosted MCP, unset  | web tools; the key only raises limits                 |
+| `TIMEZONE`                   | the host's             | your IANA time zone, for reminders and dates          |
+| `LOG_LEVEL`                  | `info`                 | `debug`, `info`, `warn`, `error`                      |
 
 ## Using it
 
@@ -206,14 +206,14 @@ is hardcoded in the gateway.
 
 ## Tools
 
-| Tool                                            | Runs where      | Purpose                                       |
-| ----------------------------------------------- | --------------- | --------------------------------------------- |
-| `bash`, `read`, `write`, `edit`                 | sandbox         | coding work in `/work` (paths confined there) |
-| `send_file`                                     | sandbox to chat | send a workspace file to the current chat     |
-| `web_search`, `web_fetch`                       | host            | current information via Exa's hosted MCP      |
-| `subagent`                                      | host            | persistent background workers                 |
-| `schedule`                                      | host            | durable one-shot or repeating timers          |
-| `memory_read`, `memory_write`, `memory_replace` | control plane   | persistent memory file, outside the sandbox   |
+| Tool                                            | Runs where      | Purpose                                      |
+| ----------------------------------------------- | --------------- | -------------------------------------------- |
+| `bash`, `read`, `write`, `edit`                 | sandbox         | coding work; relative paths start at `/work` |
+| `send_file`                                     | sandbox to chat | send a sandbox file to the current chat      |
+| `web_search`, `web_fetch`                       | host            | current information via Exa's hosted MCP     |
+| `subagent`                                      | host            | persistent background workers                |
+| `schedule`                                      | host            | durable one-shot or repeating timers         |
+| `memory_read`, `memory_write`, `memory_replace` | control plane   | persistent memory file, outside the sandbox  |
 
 Web and repo content is treated as untrusted data by the prompt.
 
@@ -277,73 +277,35 @@ when it wakes, and a new schedule may reuse the name straight away.
 
 ## Sandbox
 
-The default backend is **Docker**. `sandbox/Dockerfile` builds a small Debian
-image with the toolchain, Node 22, and optionally agent-browser with Chrome. The
-gateway starts one long-lived container (`SBX_NAME`, default `agent-1`) and runs
-each command as `docker exec -w /work <container> bash -lc ...`.
-
-The container is the persistent part. Files live in its writable layer and
-background processes, including agent-browser's Chrome and dev servers, keep
-running between tool calls. The container runs as the unprivileged `agent`
-user, with all capabilities dropped, `no-new-privileges`, and a 1 GB
-`/dev/shm`.
+The agent works in whatever `SANDBOX_DRIVER` names. Drivers are connectors
+loaded from `EXTENSIONS`; the core knows only the `SandboxBackend` contract in
+`packages/sandbox/src/types.ts`. Docker is the default, sbx is optional, and
+[extensions/README.md](extensions/README.md) shows how to connect another service:
 
 ```bash
-./sandbox/bootstrap.sh                    # reads .env.docker, builds, creates
-INSTALL_BROWSER=0 ./sandbox/bootstrap.sh  # smaller image, no Chrome
-RECREATE=1 ./sandbox/bootstrap.sh         # replace container (destroys /work)
-bun run bot:docker                        # loads .env + .env.docker
+EXTENSIONS=./extensions/myservice.ts
+SANDBOX_DRIVER=myservice
 ```
 
-Network access is Docker's bridge by default (`SANDBOX_DOCKER_NETWORK=bridge`);
-set it to `none` to isolate the sandbox. There is no per-host allowlist like
-`sbx policy`; use a firewall or the `sbx` backend if you need that. `/work` is
-inside the container, not a host mount: stopping or restarting the gateway
-keeps it, but `RECREATE=1` or `docker rm` loses it.
+## Deployment
 
-Docker shares the host kernel. It is a good fit for a single-user personal
-agent; do not expose it to hostile users. The gateway needs the Docker socket,
-which is root-equivalent on the host.
-
-On a host with KVM, the Docker Sandboxes backend is still available:
-
-```bash
-./sandbox/bootstrap-sbx.sh   # reads .env.sbx
-SANDBOX_ALLOW_ALL=0 ./sandbox/policy.sh
-bun run bot:sbx              # loads .env + .env.sbx
-```
-
-## VPS deployment
-
-`deploy/setup.sh` installs Docker if needed, builds the image and container,
-writes `/etc/systemd/system/eien.service`, and starts the gateway as the
-invoking user. The unit loads `.env`, then `.env.docker`, then
-`/var/lib/eien/runtime.env`. It gets Docker socket access through
-`SupplementaryGroups=docker`. It needs Debian/Ubuntu-style `apt`, `systemd`,
-Docker, and `bun`. No inbound ports are opened: Telegram uses long polling.
-
-```bash
-sudo ./deploy/setup.sh
-./deploy/down.sh        # stops the gateway; the sandbox container is kept
-journalctl -u eien -f
-```
-
-For a model server on the same VPS, `LLM_BASE_URL=http://127.0.0.1:9931/v1`
-works because the gateway runs on the host.
+`sudo ./deploy/setup.sh` installs the bot as a systemd service with Docker. See
+[deploy/README.md](deploy/README.md).
 
 ## Layout
 
 ```
 packages/core/        service contracts, env schema, logger, formatting
 prompts/              persona and system-prompt source files (SOUL.md)
-packages/agent/       durable runtime, tools, schedules, subagents, SQLite adapter
+packages/agent/       durable runtime, tools, file handling, schedules, subagents, SQLite adapter
 packages/telegram/    Telegram input + output service
 packages/gateway/     composition root, commands, and the outbox
 packages/llm/         pi-ai model registry for an OpenAI-compatible endpoint
-packages/sandbox/     docker and sbx backends, file helpers, path confinement
+packages/sandbox/     sandbox contract, driver registry, timeouts
+packages/extensions/  extension loader, API, and helpers for connectors
+extensions/           sandbox connectors, each with its own setup (docker, sbx)
 tests/                tests, one folder per package
-sandbox/              Docker sandbox image, sbx bootstrap and egress policy
-deploy/               systemd setup and teardown
+deploy/               systemd setup and teardown, server runbook
 ```
 
 ## Errors and validation
