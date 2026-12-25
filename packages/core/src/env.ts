@@ -55,7 +55,7 @@ const envSchema = z.object({
 
     // Any OpenAI-compatible endpoint. OpenRouter is the default, and the legacy
     // OPENROUTER_* names are still read as fallbacks.
-    LLM_BASE_URL: z.preprocess(emptyToUndefined, z.string().trim().pipe(httpUrl).optional()),
+    LLM_BASE_URL: optionalNonEmpty,
     LLM_API_KEY: optionalNonEmpty,
     LLM_MODEL: optionalNonEmpty,
     LLM_CONTEXT_WINDOW: intWithDefault(128_000),

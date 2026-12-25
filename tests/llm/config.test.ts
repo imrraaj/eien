@@ -192,3 +192,15 @@ describe("model config", () => {
         expect(seen[1]?.body).not.toHaveProperty("reasoning");
     });
 });
+
+const state = tempDir();
+
+test("LLM_BASE_URL must be an http(s) URL, but only where it is used", async () => {
+    const env = { STATE_DIR: state, LLM_API_KEY: "x", MODEL_MAIN: "m" };
+    for (const url of ["127.0.0.1:1/v1", "localhost:1/v1", "..."]) {
+        expect(() => createLlm(loadEnv({ ...env, LLM_BASE_URL: url }))).toThrow("LLM_BASE_URL must be an http(s) URL");
+    }
+    const providers = { local: { baseUrl: "http://localhost:1/v1", models: [{ id: "m" }] } };
+    await writeFile(join(state, "models.json"), JSON.stringify({ providers }));
+    expect(createLlm(loadEnv({ ...env, LLM_BASE_URL: "..." })).selection.ref).toBe("local/m");
+});

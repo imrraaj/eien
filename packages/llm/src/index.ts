@@ -1,3 +1,4 @@
+import { httpUrl } from "@eien/core";
 import type { Env } from "@eien/core";
 import { createModels, createProvider } from "@earendil-works/pi-ai";
 import type { Model, MutableModels } from "@earendil-works/pi-ai";
@@ -161,6 +162,11 @@ export function createLlm(env: Env): Llm {
 function catalogFromEnv(env: Env): ModelsFile {
     const id = resolveModelId(env);
     const baseUrl = env.LLM_BASE_URL ?? env.OPENROUTER_BASE_URL;
+    // Checked here, not with the environment: with a models.json the setting is not used.
+    if (!httpUrl.safeParse(baseUrl).success) {
+        const variable = env.LLM_BASE_URL === undefined ? "OPENROUTER_BASE_URL" : "LLM_BASE_URL";
+        throw new Error(`${variable} must be an http(s) URL.`);
+    }
     // Its key is for OpenRouter only, not for whatever LLM_BASE_URL names.
     const forOpenRouter = env.LLM_BASE_URL === undefined || new URL(baseUrl).hostname === "openrouter.ai";
     const apiKey = env.LLM_API_KEY ?? (forOpenRouter ? env.OPENROUTER_API_KEY : undefined);
