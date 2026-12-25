@@ -3,9 +3,10 @@
 For the `contabo` server, follow [DEPLOYMENT.md](DEPLOYMENT.md) instead: the
 scripts here do not support its snap Docker.
 
-`deploy/setup.sh` installs Docker if needed, builds the image and container,
-writes `/etc/systemd/system/eien.service`, and starts the gateway as the
-invoking user. The unit loads `.env`, then `.env.docker`, then
+`deploy/setup.sh` installs Docker if needed, installs dependencies, builds the
+image and container, writes `/etc/systemd/system/eien.service`, and starts the
+gateway as the invoking user. Run it again after an update or a change of
+settings: it restarts the gateway. The unit loads `.env`, then `.env.docker`, then
 `/var/lib/eien/runtime.env`. It gets Docker socket access through
 `SupplementaryGroups=docker`. It needs Debian/Ubuntu-style `apt`, `systemd`,
 Docker, and `bun`. No inbound ports are opened: Telegram uses long polling.

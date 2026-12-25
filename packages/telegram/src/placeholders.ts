@@ -12,8 +12,11 @@ interface Placeholder {
 export class Placeholders {
     readonly #chats = new Map<string, Array<Placeholder>>();
 
-    add(chat: string, request: string, messageId: number, postedAt = Date.now()): void {
-        this.#chats.set(chat, [...(this.#chats.get(chat) ?? []), { messageId, request, postedAt, admitted: false }]);
+    add(chat: string, request: string, messageId: number): void {
+        this.#chats.set(chat, [
+            ...(this.#chats.get(chat) ?? []),
+            { messageId, request, postedAt: Date.now(), admitted: false },
+        ]);
     }
 
     /** Mark a request as accepted. Returns its placeholder, if it has one. */
@@ -26,38 +29,38 @@ export class Placeholders {
     }
 
     /** How long the placeholder of one request has been waiting; 0 when there is none. */
-    age(chat: string, request: string, now = Date.now()): number {
+    age(chat: string, request: string): number {
         const found = this.#chats.get(chat)?.find((each) => each.request === request);
-        return found ? now - found.postedAt : 0;
+        return found ? Date.now() - found.postedAt : 0;
     }
 
     /** Claim the placeholder of one request, if it is still pending. */
     take(chat: string, request: string): number | undefined {
-        return this.#remove(chat, (each) => each.request === request);
+        return this.#takeWhere(chat, (each) => each.request === request)[0];
     }
 
-    /** Message ids of accepted requests that have not been answered. */
-    admitted(chat: string): Array<number> {
-        return (this.#chats.get(chat) ?? []).filter((each) => each.admitted).map((each) => each.messageId);
+    /** Claim those of accepted requests that were not answered. */
+    takeAdmitted(chat: string): Array<number> {
+        return this.#takeWhere(chat, (each) => each.admitted);
     }
 
-    /** Forget a message. False when something already claimed it. */
-    drop(chat: string, messageId: number): boolean {
-        return this.#remove(chat, (each) => each.messageId === messageId) !== undefined;
+    /** Claim every placeholder, by chat. */
+    takeAll(): Array<[chat: string, messageId: number]> {
+        const all = [...this.#chats].flatMap(([chat, pending]) =>
+            pending.map((each): [string, number] => [chat, each.messageId]),
+        );
+        this.#chats.clear();
+        return all;
     }
 
-    #remove(chat: string, matches: (each: Placeholder) => boolean): number | undefined {
+    #takeWhere(chat: string, matches: (each: Placeholder) => boolean): Array<number> {
         const pending = this.#chats.get(chat) ?? [];
-        const found = pending.find(matches);
-        if (!found) {
-            return undefined;
-        }
-        const left = pending.filter((each) => each !== found);
+        const left = pending.filter((each) => !matches(each));
         if (left.length > 0) {
             this.#chats.set(chat, left);
         } else {
             this.#chats.delete(chat);
         }
-        return found.messageId;
+        return pending.filter(matches).map((each) => each.messageId);
     }
 }

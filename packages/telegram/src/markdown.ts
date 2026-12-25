@@ -14,6 +14,7 @@ import type {
 } from "grammy/types";
 import { Marked } from "marked";
 import type { MarkedToken, Token, Tokens } from "marked";
+import { splitMessage } from "./text.ts";
 
 /** Telegram allows 32768 characters and 500 blocks in one rich message; stay a little below. */
 const MAX_CHARS = 32_000;
@@ -27,7 +28,74 @@ type TextListItem = Extract<TextBlock, { type: "list" }>["items"][number];
 
 const markdown = new Marked({ gfm: true });
 
-function link(href: string, text: RichText): RichText {
+/** The named character references a model is likely to write. */
+const ENTITIES = new Map(
+    Object.entries({
+        amp: "&",
+        lt: "<",
+        gt: ">",
+        quot: '"',
+        apos: "'",
+        nbsp: "\u00a0",
+        copy: "©",
+        reg: "®",
+        trade: "™",
+        hellip: "…",
+        mdash: "—",
+        ndash: "–",
+        lsquo: "‘",
+        rsquo: "’",
+        ldquo: "“",
+        rdquo: "”",
+        laquo: "«",
+        raquo: "»",
+        bull: "•",
+        middot: "·",
+        deg: "°",
+        plusmn: "±",
+        times: "×",
+        divide: "÷",
+        minus: "−",
+        ne: "≠",
+        le: "≤",
+        ge: "≥",
+        asymp: "≈",
+        infin: "∞",
+        larr: "←",
+        uarr: "↑",
+        rarr: "→",
+        darr: "↓",
+        harr: "↔",
+        check: "✓",
+        euro: "€",
+        pound: "£",
+        yen: "¥",
+        cent: "¢",
+        sect: "§",
+        para: "¶",
+        frac12: "½",
+        frac14: "¼",
+        frac34: "¾",
+    }),
+);
+
+/** Resolve character references, which marked leaves to the browser. Not for code, where they are literal. */
+function decoded(text: string): string {
+    return text.replaceAll(
+        /&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z][a-z\d]*));/gi,
+        (reference, decimal?: string, hex?: string, name?: string) => {
+            if (name !== undefined) {
+                return ENTITIES.get(name) ?? reference;
+            }
+            const code = decimal === undefined ? Number.parseInt(hex ?? "", 16) : Number(decimal);
+            const valid = code > 0 && code <= 0x10_ff_ff && !(code >= 0xd8_00 && code <= 0xdf_ff);
+            return valid ? String.fromCodePoint(code) : reference;
+        },
+    );
+}
+
+function link(target: string, text: RichText): RichText {
+    const href = decoded(target);
     if (/^(https?|tg):\/\//i.test(href)) {
         return { type: "url", text, url: href };
     }
@@ -54,7 +122,7 @@ function inlineToken(token: MarkedToken): RichText {
         case "link":
             return link(token.href, inline(token.tokens));
         case "image":
-            return link(token.href, token.text || token.href);
+            return link(token.href, decoded(token.text || token.href));
         case "br":
             return "\n";
         case "checkbox":
@@ -63,9 +131,13 @@ function inlineToken(token: MarkedToken): RichText {
             // The only line break a table cell can have.
             return /^<br\s*\/?>$/i.test(token.text) ? "\n" : token.text;
         default:
-            return "tokens" in token && token.tokens ? inline(token.tokens) : "text" in token ? token.text : token.raw;
+            return "tokens" in token && token.tokens
+                ? inline(token.tokens)
+                : decoded("text" in token ? token.text : token.raw);
     }
 }
+
+const joined = (parts: Array<RichText>): RichText => (parts.length > 1 ? parts : (parts[0] ?? ""));
 
 function inline(tokens: ReadonlyArray<Token> = []): RichText {
     const parts: Array<RichText> = [];
@@ -78,7 +150,7 @@ function inline(tokens: ReadonlyArray<Token> = []): RichText {
             parts.push(part);
         }
     }
-    return parts.length > 1 ? parts : (parts[0] ?? "");
+    return joined(parts);
 }
 
 function pre(text: string, lang = ""): TextBlock {
@@ -113,9 +185,11 @@ function listItem(item: Tokens.ListItem, value: number | undefined): TextListIte
 function toBlock(token: MarkedToken): Array<TextBlock> {
     switch (token.type) {
         case "space":
-        case "def":
         case "checkbox":
             return [];
+        case "def":
+            // Not a link but a footnote, if the label says so: "[^1]: Reuters".
+            return token.tag.startsWith("^") ? [{ type: "paragraph", text: token.raw.trim() }] : [];
         case "hr":
             return [{ type: "divider" }];
         case "heading":
@@ -133,8 +207,9 @@ function toBlock(token: MarkedToken): Array<TextBlock> {
             return [{ type: "list", items: items.map((item, index) => listItem(item, valueOf(index))) }];
         }
         default: {
-            const text = inlineToken(token);
-            return text === "" ? [] : [{ type: "paragraph", text: typeof text === "string" ? text.trim() : text }];
+            const drawn = inlineToken(token);
+            const text = typeof drawn === "string" ? drawn.trim() : drawn;
+            return text === "" ? [] : [{ type: "paragraph", text }];
         }
     }
 }
@@ -232,75 +307,142 @@ function share(blocks: ReadonlyArray<TextBlock>): number {
     return Math.max((plainText(blocks).length + 1) / MAX_CHARS, countBlocks(blocks) / MAX_BLOCKS);
 }
 
-/** Split text into pieces of at most `max`, preferring line and then word boundaries. */
-function pieces(text: string, max: number): Array<string> {
-    const out: Array<string> = [];
-    let rest = text.trimEnd();
-    while (rest.length > max) {
-        const at = [rest.lastIndexOf("\n", max), rest.lastIndexOf(" ", max)].find((index) => index > 0);
-        out.push(rest.slice(0, at ?? max));
-        rest = rest.slice(at === undefined ? max : at + 1);
+/** Cut a rich text at a line or word boundary, after at most `room` characters. Formatting goes on after the cut. */
+function cut(text: RichText, room: number): [head: RichText, tail: RichText] {
+    const length = plainInline(text).length;
+    if (length <= room) {
+        return [text, ""];
     }
-    if (rest) {
-        out.push(rest);
+    if (room < 1) {
+        return ["", text];
     }
-    return out;
+    if (typeof text === "string") {
+        // Halfway through a message a long word moves to the next one instead.
+        if (room < MAX_CHARS - 1 && !/[ \n]/.test(text.slice(0, room + 1))) {
+            return ["", text];
+        }
+        const [head = ""] = splitMessage(text, room);
+        return [head, text.slice(head.length).replace(/^[ \n]/, "")];
+    }
+    if (Array.isArray(text)) {
+        const head: Array<RichText> = [];
+        let left = room;
+        for (const [index, part] of text.entries()) {
+            const [fits, rest] = cut(part, left);
+            if (fits !== "") {
+                head.push(fits);
+            }
+            if (rest !== "") {
+                return [joined(head), joined([rest, ...text.slice(index + 1)])];
+            }
+            left -= plainInline(part).length;
+        }
+        return [text, ""];
+    }
+    if (!("text" in text)) {
+        return ["", text];
+    }
+    // What is shown besides the words, such as the target of a link.
+    const extra = length - plainInline(text.text).length;
+    const [head, tail] = cut(text.text, room - extra);
+    return [head === "" ? "" : { ...text, text: head }, tail === "" ? "" : { ...text, text: tail }];
 }
 
-type Draw = (text: string) => Array<TextBlock>;
-
-/** Draw `text`, splitting it on line or word boundaries until each piece fits one message. */
-function fit(text: string, draw: Draw): Array<Array<TextBlock>> {
-    const blocks = draw(text);
-    const used = share(blocks);
-    if (used <= 1 || text.length < 2) {
-        return blocks.length > 0 ? [blocks] : [];
+/** A rich text in pieces that each fit one message. */
+function fitText(text: RichText): Array<RichText> {
+    const pieces: Array<RichText> = [];
+    let rest = text;
+    while (plainInline(rest).length >= MAX_CHARS) {
+        const [head, tail] = cut(rest, MAX_CHARS - 1);
+        if (head === "") {
+            // One endless word inside formatting: only the word can be kept.
+            return [...pieces, ...splitMessage(plainInline(rest), MAX_CHARS - 1)];
+        }
+        pieces.push(head);
+        rest = tail;
     }
-    // Always strictly shorter, so this ends.
-    const max = Math.max(1, Math.min(text.length - 1, Math.floor(text.length / used)));
-    return pieces(text, max).flatMap((piece) => fit(piece, draw));
+    return rest === "" ? pieces : [...pieces, rest];
 }
 
-/** One top-level token as groups of blocks that each fit a message. */
-function fitToken(token: MarkedToken): Array<Array<TextBlock>> {
-    const blocks = toBlock(token);
-    if (blocks.length === 0) {
-        return [];
-    }
-    if (share(blocks) <= 1) {
-        return [blocks];
-    }
-
-    if (token.type === "code") {
-        return fit(token.text, (text) => [pre(text, token.lang)]);
-    }
-    if (token.type === "table") {
-        // Every part of a long table repeats its header.
-        const [names = "", rule = "", ...rows] = token.raw.trimEnd().split("\n");
-        const head = `${names}\n${rule}\n`;
-        if (head.length < MAX_CHARS / 2) {
-            return fit(rows.join("\n"), (text) => toBlocks(markdown.lexer(`${head}${text}`)));
+/** Wrap as many parts at a time as fit one message. */
+function pack<Part>(parts: ReadonlyArray<Part>, wrap: (parts: Array<Part>) => TextBlock): Array<TextBlock> {
+    const measure = (blocks: Array<TextBlock>) => ({ chars: plainText(blocks).length + 1, count: countBlocks(blocks) });
+    const empty = measure([wrap([])]);
+    const groups: Array<Array<Part>> = [];
+    let used = empty;
+    for (const part of parts) {
+        const alone = measure([wrap([part])]);
+        const next = {
+            chars: used.chars + alone.chars - empty.chars + 1,
+            count: used.count + alone.count - empty.count,
+        };
+        const last = groups.at(-1);
+        if (last && next.chars <= MAX_CHARS && next.count <= MAX_BLOCKS) {
+            last.push(part);
+            used = next;
+        } else {
+            groups.push([part]);
+            used = alone;
         }
     }
-    return fit(token.raw, (text) => toBlocks(markdown.lexer(text)));
+    return groups.map(wrap);
+}
+
+/** One block in parts that each fit a message and keep its structure. */
+function fitBlock(block: TextBlock): Array<TextBlock> {
+    if (share([block]) <= 1) {
+        return [block];
+    }
+    switch (block.type) {
+        case "pre":
+            return splitMessage(plainInline(block.text), MAX_CHARS - 1).map((text) => ({ ...block, text }));
+        case "list": {
+            const items = block.items.flatMap((item) =>
+                pack(item.blocks.flatMap(fitBlock), (blocks) => ({ type: "list", items: [{ ...item, blocks }] })),
+            );
+            return pack(
+                items.flatMap((part) => (part.type === "list" ? part.items : [])),
+                (some) => ({ ...block, items: some }),
+            );
+        }
+        case "blockquote":
+            return pack(block.blocks.flatMap(fitBlock), (blocks) => ({ ...block, blocks }));
+        case "table": {
+            // Every part of a long table repeats its header.
+            const [header = [], ...rows] = block.cells;
+            const wrap = (some: typeof rows): TextBlock => ({ ...block, cells: [header, ...some] });
+            return rows.some((row) => share([wrap([row])]) > 1) || rows.length === 0
+                ? fitBlock(pre(plainBlock(block)))
+                : pack(rows, wrap);
+        }
+        case "paragraph":
+        case "heading":
+            return fitText(block.text).map((text) => ({ ...block, text }));
+        default:
+            return [block];
+    }
 }
 
 /** Render markdown and pack its blocks into as few rich messages as possible. */
 export function toRichMessages(source: string): Array<Array<TextBlock>> {
+    const text = source.replaceAll("\r\n", "\n");
+    const drawn = toBlocks(markdown.lexer(text));
+    // Markdown that draws nothing, such as a lone link definition, is still an answer.
+    const blocks: Array<TextBlock> =
+        drawn.length > 0 || !text.trim() ? drawn : [{ type: "paragraph", text: text.trim() }];
+
     const messages: Array<Array<TextBlock>> = [];
     let used = 0;
-    for (const blocks of builtIn(markdown.lexer(source.replaceAll("\r\n", "\n"))).flatMap(fitToken)) {
-        const size = share(blocks);
+    for (const block of blocks.flatMap(fitBlock)) {
+        const size = share([block]);
         const last = messages.at(-1);
         if (last && used + size <= 1) {
-            last.push(...blocks);
+            last.push(block);
             used += size;
         } else {
-            messages.push([...blocks]);
+            messages.push([block]);
             used = size;
         }
     }
-    // Markdown that draws nothing, such as a lone link definition, is still an answer.
-    const text = source.trim();
-    return messages.length === 0 && text ? fit(text, (part) => [{ type: "paragraph", text: part }]) : messages;
+    return messages;
 }

@@ -6,15 +6,14 @@ import {
     runProcess,
     shellQuote,
 } from "@eien/extensions";
-import type { CopyOptions, ExecOptions, ExecResult, SandboxBackend, SandboxContext } from "@eien/extensions";
+import type { CopyOptions, ExecOptions, ExecResult, Logger, SandboxBackend, SandboxContext } from "@eien/extensions";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 
 /** What bootstrap.sh installs. */
 const TOOLCHAIN =
-    "The sandbox has ffmpeg, ImageMagick (magick/convert), pandoc, poppler, python3, git, curl, jq, ripgrep, and a headless Chrome. Install Python packages with `pip install --user` and Node CLIs with `npm install -g`; the sandbox is unprivileged, so apt-get is not available. Avoid downloading and running untrusted binaries. The sandbox clock is UTC.";
-const MANUAL = `${TOOLCHAIN}\n\n${AGENT_BROWSER_MANUAL}`;
+    "The sandbox has ffmpeg, ImageMagick (convert), pandoc, poppler, python3, git, curl, jq, and ripgrep. Install Python packages with `pip install --user --break-system-packages` and Node CLIs with `npm install -g`; the sandbox is unprivileged, so apt-get is not available. Avoid downloading and running untrusted binaries. The sandbox clock is UTC.";
+const MANUAL = `${TOOLCHAIN}\n\n${AGENT_BROWSER_MANUAL}\nThe image can be built without the browser: if agent-browser is not found, say so instead of installing one.`;
 
 /** Let the in-container `timeout` fire before the Docker CLI is killed. */
 const EXEC_GRACE_MS = 15_000;
@@ -24,6 +23,8 @@ const START_TIMEOUT_MS = 120_000;
 const ABORT_GRACE_MS = 8000;
 /** Marks the processes of one exec, so that exactly those can be stopped. */
 const EXEC_ID = "EIEN_EXEC";
+
+const DEFAULT_IMAGE = "eien/sandbox:local";
 
 export interface DockerOptions {
     /** Image the sandbox container runs; the default is built by bootstrap.sh. */
@@ -38,7 +39,7 @@ export function dockerOptions(env: SandboxContext["env"]): DockerOptions {
     if (network !== "bridge" && network !== "none") {
         throw new Error(`SANDBOX_DOCKER_NETWORK must be "bridge" or "none", not "${network}"`);
     }
-    return { image: env.SANDBOX_DOCKER_IMAGE?.trim() || "eien/sandbox:local", network };
+    return { image: env.SANDBOX_DOCKER_IMAGE?.trim() || DEFAULT_IMAGE, network };
 }
 
 /** `docker exec` argv for one fresh `bash -lc` inside the long-lived container. Exported for tests. */
@@ -102,6 +103,8 @@ export function dockerRunArgs(name: string, image: string, root: string, network
         "--shm-size",
         "1g",
         ...(network === "none" ? ["--network", "none"] : []),
+        // Built here, never published: a missing one must not be looked for on Docker Hub.
+        ...(image === DEFAULT_IMAGE ? ["--pull", "never"] : []),
         "-w",
         root,
         image,
@@ -118,14 +121,6 @@ export function hitTimeout(exitCode: number, elapsedMs: number, timeoutSec: numb
     return (exitCode === 124 || exitCode === 137) && elapsedMs >= timeoutSec * 1000;
 }
 
-export function dockerCopyInArgs(name: string, localPath: string, remotePath: string): Array<string> {
-    return ["cp", localPath, `${name}:${remotePath}`];
-}
-
-export function dockerCopyOutArgs(name: string, remotePath: string, localPath: string): Array<string> {
-    return ["cp", `${name}:${remotePath}`, localPath];
-}
-
 /**
  * Sandbox backed by a long-lived Docker container. The container keeps the
  * filesystem and background processes alive; every command is a fresh
@@ -137,14 +132,18 @@ export class DockerSandbox implements SandboxBackend {
     readonly name: string;
     readonly root: string;
     readonly options: DockerOptions;
+    private readonly log: Pick<Logger, "warn">;
 
     private ready = false;
     private starting?: Promise<void>;
+    /** How often the container was found or made ready. */
+    private starts = 0;
 
-    constructor(config: { name: string; root: string; docker: DockerOptions }) {
+    constructor(config: { name: string; root: string; docker: DockerOptions; log: Pick<Logger, "warn"> }) {
         this.name = config.name;
         this.root = config.root;
         this.options = config.docker;
+        this.log = config.log;
 
         const probe = spawnSync("docker", ["--version"], { encoding: "utf8" });
         if (probe.error || probe.status !== 0) {
@@ -160,6 +159,7 @@ export class DockerSandbox implements SandboxBackend {
             this.starting = this.startContainer()
                 .then(() => {
                     this.ready = true;
+                    this.starts++;
                 })
                 .finally(() => {
                     this.starting = undefined;
@@ -168,12 +168,36 @@ export class DockerSandbox implements SandboxBackend {
         return this.starting;
     }
 
+    private inspect(format: string): Promise<ExecResult> {
+        return runProcess("docker", ["inspect", "-f", format, this.name], { timeoutMs: DOCKER_TIMEOUT_MS });
+    }
+
+    /** The settings only apply to a new container, and replacing this one would lose its files. */
+    private warnIfDifferent(network: string | undefined, image: string | undefined): void {
+        const { options } = this;
+        const isolated = network === "none";
+        if (network !== undefined && isolated !== (options.network === "none")) {
+            this.log.warn("the sandbox container has another network than configured; recreate it to change that", {
+                container: this.name,
+                network,
+                configured: options.network,
+            });
+        }
+        if (image !== undefined && image !== options.image) {
+            this.log.warn("the sandbox container has another image than configured; recreate it to change that", {
+                container: this.name,
+                image,
+                configured: options.image,
+            });
+        }
+    }
+
     private async startContainer(): Promise<void> {
-        const inspect = await runProcess("docker", ["inspect", "-f", "{{.State.Running}}", this.name], {
-            timeoutMs: DOCKER_TIMEOUT_MS,
-        });
+        const inspect = await this.inspect("{{.State.Running}} {{.HostConfig.NetworkMode}} {{.Config.Image}}");
         if (inspect.exitCode === 0) {
-            if (inspect.output.trim() === "true") {
+            const [running, network, image] = inspect.output.trim().split(" ");
+            this.warnIfDifferent(network, image);
+            if (running === "true") {
                 return;
             }
             const started = await runProcess("docker", ["start", this.name], { timeoutMs: START_TIMEOUT_MS });
@@ -212,6 +236,7 @@ export class DockerSandbox implements SandboxBackend {
     ): Promise<ExecResult> {
         await this.ensure();
         options.signal?.throwIfAborted();
+        const { starts } = this;
         const startedAt = Date.now();
         const id = randomUUID();
         const giveUp = new AbortController();
@@ -232,14 +257,15 @@ export class DockerSandbox implements SandboxBackend {
             },
         ).finally(() => options.signal?.removeEventListener("abort", onAbort));
 
-        // A container removed or stopped out-of-band is safe to replace: the
-        // command did not run.
+        // A container removed or stopped out-of-band is safe to replace: the command did not run. One that
+        // still runs, and was not replaced meanwhile, did run it: those words are the command's own output.
         if (
             retry &&
             run.exitCode !== 0 &&
-            /Error response from daemon:.*(No such container|is not running)/i.test(run.output)
+            /Error response from daemon:.*(No such container|is not running)/i.test(run.output) &&
+            (this.starts !== starts || (await this.inspect("{{.State.Running}}")).output.trim() !== "true")
         ) {
-            this.ready = false;
+            this.ready &&= this.starts !== starts;
             await this.ensure();
             return this.execOnce(command, options, timeoutSec, false);
         }
@@ -251,12 +277,9 @@ export class DockerSandbox implements SandboxBackend {
     }
 
     async copyIn(localPath: string, remotePath: string, options: CopyOptions = {}): Promise<void> {
-        const parent = posix.dirname(remotePath);
-        const made = await this.exec(`mkdir -p -- ${shellQuote(parent)}`, { timeoutMs: 15_000 });
-        if (made.exitCode !== 0) {
-            throw commandFailed(made.exitCode, made.output, `could not create ${parent}`);
-        }
-        await copyOrThrow("docker", dockerCopyInArgs(this.name, localPath, remotePath), options);
+        // Not `docker cp`: its files belong to root, and the agent could not change them.
+        const script = 'exec docker exec -i "$1" sh -c \'cat > "$1"\' sh "$2" < "$3"';
+        await copyOrThrow("sh", ["-c", script, "sh", this.name, remotePath, localPath], options);
     }
 
     async copyOut(remotePath: string, localPath: string, options: CopyOptions = {}): Promise<void> {
@@ -266,11 +289,13 @@ export class DockerSandbox implements SandboxBackend {
             // to `docker cp`, so the host never receives a link to a host path.
             const prepared = await this.exec(`cp -L -R -p -f -- ${shellQuote(remotePath)} ${shellQuote(temp)}`, {
                 timeoutMs: 60_000,
+                signal: options.signal,
             });
             if (prepared.exitCode !== 0) {
                 throw commandFailed(prepared.exitCode, prepared.output, `cannot read ${remotePath}`);
             }
-            await copyOrThrow("docker", dockerCopyOutArgs(this.name, temp, localPath), options);
+            options.signal?.throwIfAborted();
+            await copyOrThrow("docker", ["cp", `${this.name}:${temp}`, localPath], options);
         } finally {
             await this.exec(`rm -rf -- ${shellQuote(temp)}`, { timeoutMs: 15_000 }).catch(() => undefined);
         }

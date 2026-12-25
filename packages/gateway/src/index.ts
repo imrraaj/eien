@@ -1,6 +1,13 @@
-import { buildInstructions, createAgentRuntime, loadSoul, memoryPerChat, operatingManual } from "@eien/agent";
+import {
+    buildInstructions,
+    createAgentRuntime,
+    loadSoul,
+    memoryPerChat,
+    operatingManual,
+    workerManual,
+} from "@eien/agent";
 import { createLogger, loadEnv } from "@eien/core";
-import type { InboundEvent, InputService, OutputService } from "@eien/core";
+import type { InboundEvent, InputService, OutboundMessage, OutputService } from "@eien/core";
 import { loadExtensions } from "@eien/extensions";
 import { createLlm } from "@eien/llm";
 import type { ModelSelection } from "@eien/llm";
@@ -9,13 +16,13 @@ import { createTelegramService } from "@eien/telegram";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createOutbox } from "./outbox.ts";
-import { factsReply, helpReply, literal, schedulesReply } from "./replies.ts";
+import { factsReply, helpReply, literal, scheduleNamed, schedulesReply } from "./replies.ts";
 
 /** Room for a long paste, which Telegram delivers in parts of 4096. */
 const MAX_INPUT_CHARS = 32_000;
 const SHUTDOWN_TIMEOUT_MS = 20_000;
-/** The inbound event a reply belongs to. */
-type Source = Pick<InboundEvent, "from" | "id">;
+/** What a model's button sends back. Not its place in the list, which changes; the ref may be longer than Telegram allows. */
+const modelChoice = (ref: string): string => `model:${Bun.hash(ref).toString(36)}`;
 
 /** What the user can type; also registered with Telegram, which offers them after a "/". */
 const COMMANDS = [
@@ -44,6 +51,9 @@ async function main(): Promise<void> {
     for (const missing of llm.missingKeys) {
         log.warn("provider has no API key: its variable is not set", missing);
     }
+    for (const ref of llm.unknownModels) {
+        log.warn("selected model is not in the catalog", { ref, using: llm.selection.ref });
+    }
     const sandboxes = new SandboxRegistry();
     await loadExtensions(env.EXTENSIONS, { sandboxes, baseDir: process.cwd(), log });
     const sandbox = await sandboxes.create(env.SANDBOX_DRIVER, {
@@ -54,8 +64,8 @@ async function main(): Promise<void> {
         log: log.child({ sandbox: env.SANDBOX_DRIVER }),
     });
     const storagePath = `${env.STATE_DIR}/eien.sqlite`;
-    const manual = operatingManual(sandbox.name, sandbox.root, sandbox.manual);
-    const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${manual}`;
+    const environment = [sandbox.name, sandbox.root, sandbox.manual] as const;
+    const base = env.SYSTEM_PROMPT ?? `${await loadSoul(env.SOUL_PATH)}\n\n${operatingManual(...environment)}`;
 
     // Services register before the runtime opens, so reattached chats get their prompt hints.
     const services: Array<InputService & OutputService> = [
@@ -85,44 +95,56 @@ async function main(): Promise<void> {
         outbox: outputs,
         memory,
         instructions: (service, memoryText) => buildInstructions(base, outputs.promptHint(service), memoryText),
-        workerManual: manual,
+        workerManual: workerManual(...environment),
         timeZone: env.TIMEZONE,
         log,
     });
 
+    /** Replies on their way, one after the other per chat. */
+    const replies = new Map<string, Promise<void>>();
+
+    /** Send a direct answer in the background: it may be repeated for minutes, and other chats are waiting. */
+    function respond(event: InboundEvent, message: OutboundMessage): void {
+        const to = event.from;
+        const key = `${to.service}:${to.chat}`;
+        const sending = (replies.get(key) ?? Promise.resolve()).then(async () => {
+            const sent = await outputs.send(to, message);
+            if (sent.isErr()) {
+                log.warn("could not reply", { to, error: sent.error });
+            }
+            if (replies.get(key) === sending) {
+                replies.delete(key);
+            }
+        });
+        replies.set(key, sending);
+    }
+
     /** Answer one inbound event directly, without a run. */
-    async function reply(event: Source, text: string): Promise<void> {
-        const sent = await outputs.send(event.from, { kind: "text", text, request: event.id });
-        if (sent.isErr()) {
-            log.warn("could not reply", { to: event.from, error: sent.error });
-        }
+    function reply(event: InboundEvent, text: string): void {
+        respond(event, { kind: "text", text, request: event.id });
     }
 
     /** Render the model catalog as one-click buttons; the active model is starred. */
-    async function offerModels(event: Source): Promise<void> {
-        const to = event.from;
+    function offerModels(event: InboundEvent): void {
         const active = llm.selection.ref;
-        if (to.service !== "telegram") {
+        if (event.from.service !== "telegram") {
             const lines = llm.catalog.map((entry) => `${entry.ref === active ? "*" : " "} ${entry.ref}`);
             return reply(event, ["Pick a model with /setmodel <ref>.", ...lines].join("\n"));
         }
-        const choices = llm.catalog.map((entry, index) => ({
+        const choices = llm.catalog.map((entry) => ({
             label: `${entry.ref === active ? "*" : "  "} ${entry.ref}`,
-            data: `model:${index}`,
+            data: modelChoice(entry.ref),
         }));
-        const sent = await outputs.send(to, {
+        respond(event, {
             kind: "choices",
             text: "Pick a model. * marks the current one.",
             choices,
             request: event.id,
         });
-        if (sent.isErr()) {
-            log.warn("could not send model picker", { to, error: sent.error });
-        }
     }
 
     /** Switch the live runtime and remember the choice across restarts. */
-    async function setModel(event: Source, next: ModelSelection): Promise<void> {
+    async function setModel(event: InboundEvent, next: ModelSelection): Promise<void> {
         await runtime.setModel({ provider: next.provider, modelId: next.modelId });
         try {
             llm.remember(next);
@@ -144,7 +166,9 @@ async function main(): Promise<void> {
                 const { afterRun } = await runtime.reset(from);
                 return reply(
                     event,
-                    afterRun ? "I'll clear the context once the current run is done." : "Context cleared.",
+                    afterRun
+                        ? "I'll clear the context at the next step of the current run, which may end without an answer."
+                        : "Context cleared.",
                 );
             }
             case "schedules":
@@ -155,7 +179,8 @@ async function main(): Promise<void> {
                 if (!target) {
                     return reply(event, String.raw`Usage: /unschedule \<name>`);
                 }
-                const cancelled = await runtime.cancelSchedule(from, target);
+                const name = scheduleNamed(await runtime.schedules(from), target);
+                const cancelled = name !== undefined && (await runtime.cancelSchedule(from, name));
                 return reply(
                     event,
                     cancelled ? `Cancelled **${literal(target)}**.` : `No schedule named **${literal(target)}**.`,
@@ -197,14 +222,10 @@ async function main(): Promise<void> {
             return command(event);
         }
         if (event.kind === "callback") {
-            const index = Number(/^model:(\d+)$/.exec(event.data)?.[1]);
-            const entry = Number.isInteger(index) ? llm.catalog[index] : undefined;
-            if (!entry) {
-                return reply(event, "That choice expired. Run /models again.");
-            }
-            const next = llm.select(entry.ref);
+            const entry = llm.catalog.find(({ ref }) => modelChoice(ref) === event.data);
+            const next = entry && llm.select(entry.ref);
             if (!next) {
-                return reply(event, `No model matches "${entry.ref}".`);
+                return reply(event, "That choice expired. Run /models again.");
             }
             return setModel(event, next);
         }
@@ -212,15 +233,12 @@ async function main(): Promise<void> {
             await Promise.all(event.attachments.map((file) => rm(file.localPath, { force: true })));
             return reply(event, `Message too long (${event.text.length} chars). The limit is ${MAX_INPUT_CHARS}.`);
         }
-        if (!event.text && event.attachments.length === 0) {
-            return reply(event, "How can I help?");
-        }
         const admitted = await runtime.prompt(event.from, event.text, event.id, event.attachments, {
             steer: event.replyToBot === true,
             author: event.author,
         });
         if (admitted.isErr()) {
-            await reply(event, `Could not store the attachment: ${admitted.error.message}`);
+            reply(event, `Could not store the attachment: ${admitted.error.message}`);
         }
     }
 
@@ -237,9 +255,16 @@ async function main(): Promise<void> {
             process.exit(1);
         }, SHUTDOWN_TIMEOUT_MS).unref();
         try {
-            await Promise.allSettled(services.map((service) => service.stop()));
-            await runtime.close();
-            await sandbox.close?.();
+            for (const stopped of await Promise.allSettled(services.map((service) => service.stop()))) {
+                if (stopped.status === "rejected") {
+                    log.warn("service did not stop cleanly", { error: stopped.reason });
+                }
+            }
+            try {
+                await runtime.close();
+            } finally {
+                await sandbox.close?.();
+            }
         } catch (error) {
             log.error("shutdown failed", { error });
             process.exit(1);

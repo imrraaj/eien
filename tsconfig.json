@@ -1,4 +1,29 @@
 {
-    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        "target": "ES2024",
+        "lib": ["ES2024"],
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "moduleDetection": "force",
+        "allowImportingTsExtensions": true,
+        "verbatimModuleSyntax": true,
+        "noEmit": true,
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "noImplicitOverride": true,
+        "noFallthroughCasesInSwitch": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "skipLibCheck": true,
+        "paths": {
+            "@eien/agent": ["./packages/agent/src/index.ts"],
+            "@eien/core": ["./packages/core/src/index.ts"],
+            "@eien/extensions": ["./packages/extensions/src/index.ts"],
+            "@eien/llm": ["./packages/llm/src/index.ts"],
+            "@eien/sandbox": ["./packages/sandbox/src/index.ts"],
+            "@eien/telegram": ["./packages/telegram/src/index.ts"]
+        },
+        "types": ["bun"]
+    },
     "include": ["packages/*/src/**/*.ts", "extensions/**/*.ts", "tests/**/*.ts"]
 }

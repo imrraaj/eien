@@ -1,21 +1,12 @@
 /** Telegram group mention/reply routing. */
 
-export interface MentionEntity {
-    type: string;
-    offset: number;
-    length: number;
-    user?: { id: number; username?: string };
-}
-
 export interface GroupGateInput {
     isGroup: boolean;
     text: string;
     botUsername: string;
     botId: number;
-    entities?: ReadonlyArray<MentionEntity>;
+    entities?: ReadonlyArray<{ type: string; user?: { id: number } }>;
     replyToBot: boolean;
-    /** Names that address the bot in free text, case-insensitive. Defaults to {@link DEFAULT_BOT_NAMES}. */
-    botNames?: ReadonlyArray<string>;
 }
 
 export interface GroupGateResult {
@@ -25,30 +16,23 @@ export interface GroupGateResult {
 
 const ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
-/** Free-text names that address the bot, e.g. "eien" or "eienbot". */
-const DEFAULT_BOT_NAMES = ["eienbot", "eien"] as const;
+/** Free-text names that address the bot, next to its username. */
+const BOT_NAMES = ["eienbot", "eien"] as const;
 
 function escapeRegExp(value: string): string {
     return value.replaceAll(ESCAPE, String.raw`\$&`);
 }
 
-/** Whole-word, case-insensitive matcher for the given bot names, longest first so "eienbot" wins over "eien". */
-function namePattern(names: ReadonlyArray<string>, flags: string): RegExp {
-    const alternatives = [...names]
-        .filter((name) => name.length > 0)
-        .sort((left, right) => right.length - left.length)
-        .map(escapeRegExp);
-    if (alternatives.length === 0) {
-        return /(?!)/u;
-    }
-    // Underscore is a word character in Telegram usernames, so reject it explicitly on both sides.
-    return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alternatives.join("|")})(?![\\p{L}\\p{N}_])`, `${flags}u`);
+/** Whole-word, case-insensitive matcher for the given bot names. A name inside a path, URL, or address is not one. */
+function namePattern(names: ReadonlyArray<string>): RegExp {
+    const word = String.raw`\p{L}\p{N}`;
+    const before = `(?<![${word}_/@=]|[${word}][.-])`;
+    const after = `(?![${word}_/@]|[.-][${word}])`;
+    return new RegExp(`${before}(?:${names.map(escapeRegExp).join("|")})${after}`, "iu");
 }
 
-/** True when the text contains one of the bot's names as a standalone word. */
-function messageNamesBot(text: string, names: ReadonlyArray<string> = DEFAULT_BOT_NAMES): boolean {
-    return namePattern(names, "i").test(text);
-}
+/** `@username` with anything but Latin letters after it: other scripts are written without a space. */
+const mentionPattern = (botUsername: string) => new RegExp(`(?<!\\w)@${escapeRegExp(botUsername)}\\b`, "iu");
 
 /** Remove one occurrence of `phrase` with the spaces around it, leaving line breaks and indentation alone. */
 export function withoutPhrase(text: string, phrase: string | RegExp, flags = ""): string {
@@ -62,11 +46,10 @@ export function withoutPhrase(text: string, phrase: string | RegExp, flags = "")
 }
 
 /**
- * Remove the first `eien`/`eienbot` used to address the bot, keeping later occurrences of the
- * word. With `leadingOnly`, a name in the middle of a sentence is part of it and stays.
+ * Remove the first name used to address the bot, keeping later occurrences of the word. With
+ * `leadingOnly`, a name in the middle of a sentence is part of it and stays.
  */
-function stripBotName(text: string, names: ReadonlyArray<string>, leadingOnly: boolean): string {
-    const name = namePattern(names, "i");
+function stripBotName(text: string, name: RegExp, leadingOnly: boolean): string {
     const found = name.exec(text);
     if (!found || (leadingOnly && text.slice(0, found.index).trim() !== "")) {
         return text;
@@ -76,7 +59,7 @@ function stripBotName(text: string, names: ReadonlyArray<string>, leadingOnly: b
 
 /** Remove every `@botusername` occurrence from the message. */
 export function stripMention(text: string, botUsername: string): string {
-    const mention = new RegExp(`@${escapeRegExp(botUsername)}\\b`, "u");
+    const mention = mentionPattern(botUsername);
     let stripped = text;
     for (
         let next = withoutPhrase(stripped, mention, "i");
@@ -89,66 +72,35 @@ export function stripMention(text: string, botUsername: string): string {
 }
 
 /**
- * Entity-based mention detection (what Telegram itself considers a mention),
- * with a text fallback for clients/tests that omit entities.
- */
-export function messageMentionsBot(input: {
-    text: string;
-    botUsername: string;
-    botId: number;
-    entities?: ReadonlyArray<MentionEntity>;
-}): boolean {
-    const username = input.botUsername.toLowerCase();
-
-    for (const entity of input.entities ?? []) {
-        if (entity.type === "mention") {
-            const value = input.text.slice(entity.offset, entity.offset + entity.length);
-            if (value.toLowerCase() === `@${username}`) {
-                return true;
-            }
-        }
-        if (entity.type === "text_mention" && entity.user?.id === input.botId) {
-            return true;
-        }
-    }
-
-    return new RegExp(`@${escapeRegExp(input.botUsername)}\\b`, "i").test(input.text);
-}
-
-function commandTargetsBot(text: string, botUsername: string): boolean {
-    const target = text.match(/^\/\w+@([A-Za-z0-9_]+)/)?.[1];
-    return target?.toLowerCase() === botUsername.toLowerCase();
-}
-
-/** Telegram only delivers group commands addressed to a bot; treat them as ours. */
-function bareCommand(text: string): boolean {
-    return /^\/\w+(?:\s|$)/.test(text);
-}
-
-/**
  * In private chats always respond. In groups, respond only when the bot is
- * named, mentioned, replied to, or sent /cmd@botusername.
+ * named, mentioned, replied to, or sent a command that is not for another bot.
  */
 export function groupGate(input: GroupGateInput): GroupGateResult {
+    const { botUsername, text } = input;
     // The live username counts too, so a bot named e.g. "eienrobot" answers to it.
-    const names = [input.botUsername, ...(input.botNames ?? DEFAULT_BOT_NAMES)];
+    const name = namePattern([botUsername, ...BOT_NAMES]);
 
     if (!input.isGroup) {
-        const isCommand = input.text.startsWith("/");
-        return { respond: true, text: isCommand ? input.text : stripBotName(input.text, names, true) };
+        return { respond: true, text: text.startsWith("/") ? text : stripBotName(text, name, true) };
     }
 
-    const addressed =
-        messageMentionsBot(input) ||
-        messageNamesBot(input.text, names) ||
+    // "/stop" or "/stop@somebot"; "/home/x" is not a command.
+    const command = /^(\/\w+)(?:@(\w+)|(?=\s|$))/.exec(text);
+    if (command) {
+        const [addressed, bare = "", target = botUsername] = command;
+        return target.toLowerCase() === botUsername.toLowerCase()
+            ? // Its arguments may contain the name, as in `/setmodel eien/some-model`.
+              { respond: true, text: stripMention(bare + text.slice(addressed.length), botUsername) }
+            : { respond: false, text };
+    }
+
+    const pointedAt =
         input.replyToBot ||
-        commandTargetsBot(input.text, input.botUsername) ||
-        bareCommand(input.text);
-
-    if (!addressed) {
-        return { respond: false, text: input.text };
+        mentionPattern(botUsername).test(text) ||
+        // How Telegram marks a mention of a user by name.
+        input.entities?.some((entity) => entity.type === "text_mention" && entity.user?.id === input.botId) === true;
+    if (!pointedAt && !name.test(text)) {
+        return { respond: false, text };
     }
-    const text = stripMention(input.text, input.botUsername);
-    // A command's arguments may contain the name, as in `/setmodel eien/some-model`.
-    return { respond: true, text: text.startsWith("/") ? text : stripBotName(text, names, false) };
+    return { respond: true, text: stripBotName(stripMention(text, botUsername), name, pointedAt) };
 }

@@ -5,11 +5,11 @@ import { isTimeZone } from "./time.ts";
 const emptyToUndefined = <T>(value: T): T | undefined =>
     typeof value === "string" && value.trim() === "" ? undefined : value;
 
+/** "localhost:1234/v1" is a URL too, with "localhost:" as its scheme; that is never what was meant. */
+export const httpUrl = z.url({ protocol: /^https?$/, error: "must be an http(s) URL" });
+
 const nonEmpty = z.string().trim().min(1);
 const optionalNonEmpty = z.preprocess(emptyToUndefined, nonEmpty.optional());
-const enumWithDefault = <const T extends readonly [string, ...Array<string>]>(values: T, fallback: T[number]) =>
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- zod cannot see that a member of T is one of its values
-    z.preprocess(emptyToUndefined, z.enum(values).default(fallback as never));
 const textWithDefault = (fallback: string) =>
     z.preprocess(emptyToUndefined, z.string().trim().min(1).default(fallback));
 const intWithDefault = (fallback: number) =>
@@ -38,7 +38,7 @@ const telegramUserIds = commaSeparated().pipe(z.array(z.string().regex(/^\d+$/, 
  * startup (e.g. the gateway requires the Telegram token and an LLM key).
  */
 const envSchema = z.object({
-    LOG_LEVEL: enumWithDefault(["debug", "info", "warn", "error"], "info"),
+    LOG_LEVEL: z.preprocess(emptyToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
     STATE_DIR: textWithDefault("state"),
     /** The user's IANA time zone, for reminders and dates; defaults to the host's. */
     TIMEZONE: z.preprocess(
@@ -55,7 +55,7 @@ const envSchema = z.object({
 
     // Any OpenAI-compatible endpoint. OpenRouter is the default, and the legacy
     // OPENROUTER_* names are still read as fallbacks.
-    LLM_BASE_URL: optionalNonEmpty,
+    LLM_BASE_URL: z.preprocess(emptyToUndefined, z.string().trim().pipe(httpUrl).optional()),
     LLM_API_KEY: optionalNonEmpty,
     LLM_MODEL: optionalNonEmpty,
     LLM_CONTEXT_WINDOW: intWithDefault(128_000),

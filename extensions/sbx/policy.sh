@@ -6,18 +6,18 @@
 # credentials inside the sandbox.
 set -euo pipefail
 
-SBX_NAME="${SBX_NAME:-agent-1}"
-
-# Testing mode: allow all egress. Set SANDBOX_ALLOW_ALL=0 to use the allowlist below.
-if [[ "${SANDBOX_ALLOW_ALL:-1}" == "1" ]]; then
-  echo "allowing all sandbox egress (testing mode)"
-  if sbx policy allow network --sandbox "$SBX_NAME" "**" >/dev/null 2>&1; then
-    echo "allow **"
-  else
-    echo "skip ** (already allowed or failed)"
-  fi
-  exit 0
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# Backend settings live in .env.sbx so the shell and the bot agree. As for the bot, a
+# variable the shell already has wins over the file.
+if [[ -f "$ROOT_DIR/.env.sbx" ]]; then
+  shell_env="$(export -p)"
+  set -a
+  . "$ROOT_DIR/.env.sbx"
+  set +a
+  eval "$shell_env"
 fi
+
+SBX_NAME="${SBX_NAME:-agent-1}"
 
 HOSTS=(
   # Git over SSH/HTTPS
@@ -56,10 +56,25 @@ HOSTS=(
   query1.finance.yahoo.com
 )
 
+# Testing mode: allow all egress. Set SANDBOX_ALLOW_ALL=0 to use the allowlist above.
+if [[ "${SANDBOX_ALLOW_ALL:-1}" == "1" ]]; then
+  echo "allowing all sandbox egress (testing mode)"
+  HOSTS=("**")
+else
+  # Rules add up: an earlier run that allowed everything would still win.
+  if out="$(sbx policy rm network --sandbox "$SBX_NAME" --resource "**" --force 2>&1)"; then
+    echo "removed the rule that allowed everything"
+  else
+    echo "no rule for ** removed: $out"
+  fi
+fi
+
 for host in "${HOSTS[@]}"; do
-  if sbx policy allow network --sandbox "$SBX_NAME" "$host" >/dev/null 2>&1; then
+  if out="$(sbx policy allow network --sandbox "$SBX_NAME" "$host" 2>&1)"; then
     echo "allow $host"
   else
-    echo "skip $host (already allowed or failed)"
+    echo "not added $host: $out"
   fi
 done
+
+echo "Check what applies, global rules included, with: sbx policy ls"

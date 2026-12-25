@@ -54,9 +54,13 @@ describe("web client", () => {
             const frames = [
                 ": keepalive",
                 "data: not json",
+                `data: ${JSON.stringify({ jsonrpc: "2.0", id: 999, result: text("somebody else's") })}`,
                 `data: ${JSON.stringify({ jsonrpc: "2.0", id: call.id, result: text("from sse") })}`,
             ];
             return new Response(frames.join("\n"), { headers: { "content-type": "text/event-stream" } });
+        }
+        if (args.query === "long") {
+            return text("x".repeat(14_010));
         }
         return text(`results for ${String(args.query ?? args.urls?.[0])}`);
     });
@@ -70,6 +74,26 @@ describe("web client", () => {
 
     test("reads the matching frame from an SSE response", async () => {
         expect((await web.search("sse")).unwrap()).toBe("from sse");
+    });
+
+    test("cuts a long result and says how much is missing", async () => {
+        const result = (await web.search("long")).unwrap();
+        expect(result).toBe(`${"x".repeat(14_000)}\n\n… [10 characters truncated]`);
+    });
+
+    test("tries to open a session again after a failure", async () => {
+        let up = false;
+        const server = Bun.serve({
+            port: 0,
+            fetch(request) {
+                return up ? fetch(mcp.url, request) : new Response("starting", { status: 503 });
+            },
+        });
+        const client = createWebClient({ mcpUrl: `http://localhost:${server.port}/mcp` });
+        expect((await client.search("bun")).isErr()).toBe(true);
+        up = true;
+        expect((await client.search("bun")).unwrap()).toBe("results for bun");
+        await server.stop(true);
     });
 
     test("turns tool errors and malformed results into WebFailed", async () => {
@@ -93,9 +117,40 @@ describe("web client", () => {
     });
 
     test("opens a new session once when the old one expires", async () => {
+        const opened = () => mcp.calls.filter((call) => call.method === "initialize").length;
+        const before = opened();
         mcp.expireAll();
         expect((await web.search("again")).unwrap()).toBe("results for again");
-        expect(mcp.calls.filter((call) => call.method === "initialize").length).toBe(2);
+        expect(opened()).toBe(before + 1);
+    });
+
+    test("reports an answer that breaks off, and works again afterwards", async () => {
+        let broken = true;
+        const flaky = Bun.listen({
+            hostname: "127.0.0.1",
+            port: 0,
+            socket: {
+                data(socket) {
+                    if (broken) {
+                        socket.end("HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n{");
+                        return;
+                    }
+                    socket.end("HTTP/1.1 503 Down\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbusy");
+                },
+            },
+        });
+        const client = createWebClient({ mcpUrl: `http://127.0.0.1:${flaky.port}/` });
+        const first = await client.search("x");
+        expect(first.isErr() && first.error._tag).toBe("WebFailed");
+        broken = false;
+        const second = await client.search("x");
+        expect(second.isErr() && second.error.message).toContain("HTTP 503): busy");
+        flaky.stop(true);
+    });
+
+    test("stops when the run is stopped", async () => {
+        const result = await web.search("bun", undefined, AbortSignal.abort());
+        expect(result.isErr() && result.error._tag).toBe("WebFailed");
     });
 
     test("reports an unreachable endpoint as WebFailed", async () => {

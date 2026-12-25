@@ -13,15 +13,18 @@ SERVICE="eien"
 TARGET_USER="${EIEN_USER:-${SUDO_USER:-$(id -un)}}"
 DATA_DIR="${EIEN_DATA_DIR:-/var/lib/eien}"
 
-# Docker settings live in .env.docker; create it on a fresh checkout.
+# Docker settings live in .env.docker; create it on a fresh checkout. A variable the
+# shell already has wins over the file.
+created_docker_env=0
 if [[ ! -f .env.docker ]]; then
-  cp extensions/docker/.env.example .env.docker
+  install -m 600 extensions/docker/.env.example .env.docker
+  created_docker_env=1
 fi
-if [[ -f .env.docker ]]; then
-  set -a
-  . ./.env.docker
-  set +a
-fi
+shell_env="$(export -p)"
+set -a
+. ./.env.docker
+set +a
+eval "$shell_env"
 
 IMAGE="${SANDBOX_DOCKER_IMAGE:-eien/sandbox:local}"
 CONTAINER="${SBX_NAME:-agent-1}"
@@ -40,8 +43,10 @@ if [[ "${EUID}" -ne 0 ]]; then
     EIEN_USER="$TARGET_USER" \
     EIEN_DATA_DIR="$DATA_DIR" \
     SANDBOX_DOCKER_IMAGE="$IMAGE" \
+    SANDBOX_DOCKER_NETWORK="${SANDBOX_DOCKER_NETWORK:-bridge}" \
     SBX_NAME="$CONTAINER" \
-    bash "$0" "$@"
+    INSTALL_BROWSER="${INSTALL_BROWSER:-1}" \
+    bash "$ROOT/deploy/setup.sh" "$@"
 fi
 
 id "$TARGET_USER" >/dev/null 2>&1 || die "EIEN_USER '$TARGET_USER' does not exist."
@@ -49,9 +54,13 @@ if [[ "$TARGET_USER" == "root" && "${EIEN_USER:-}" != "root" ]]; then
   die "refusing to run the gateway as root. Re-run with EIEN_USER=<your user> (or EIEN_USER=root to override)."
 fi
 TARGET_GROUP="$(id -gn "$TARGET_USER")"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+if [[ "$created_docker_env" == "1" ]]; then
+  chown "$TARGET_USER:$TARGET_GROUP" .env.docker
+fi
 
 if [[ ! -f .env ]]; then
-  cp .env.example .env
+  install -m 600 -o "$TARGET_USER" -g "$TARGET_GROUP" .env.example .env
   cat >&2 <<'EOF'
 
 Created .env from .env.example. Fill in at least:
@@ -82,18 +91,22 @@ if [[ -z "$BUN" ]]; then
     BUN="$(runuser -u "$TARGET_USER" -- bash -lc 'command -v bun' 2>/dev/null || true)"
   fi
 fi
+# Its installer adds it to the PATH of interactive shells only.
+if [[ -z "$BUN" && -x "$TARGET_HOME/.bun/bin/bun" ]]; then
+  BUN="$TARGET_HOME/.bun/bin/bun"
+fi
 [[ -n "$BUN" ]] || die "bun is not installed. Install it from https://bun.sh and retry."
 BUN="$(readlink -f "$BUN")"
+
+echo "==> installing dependencies"
+runuser -u "$TARGET_USER" -- env HOME="$TARGET_HOME" "$BUN" install --frozen-lockfile
 
 echo "==> preparing $DATA_DIR"
 install -d -m 700 -o "$TARGET_USER" -g "$TARGET_GROUP" "$DATA_DIR"
 install -d -m 700 -o "$TARGET_USER" -g "$TARGET_GROUP" "$DATA_DIR/state" "$DATA_DIR/home"
 
 echo "==> building the sandbox image and container"
-SANDBOX_DOCKER_IMAGE="$IMAGE" \
-  SBX_NAME="$CONTAINER" \
-  INSTALL_BROWSER="${INSTALL_BROWSER:-1}" \
-  "$ROOT/extensions/docker/bootstrap.sh"
+"$ROOT/extensions/docker/bootstrap.sh"
 
 echo "==> writing runtime overrides"
 cat > "$DATA_DIR/runtime.env" <<EOF
@@ -102,6 +115,7 @@ HOME=$DATA_DIR/home
 EXTENSIONS=./extensions/docker
 SANDBOX_DRIVER=docker
 SANDBOX_DOCKER_IMAGE=$IMAGE
+SANDBOX_DOCKER_NETWORK=${SANDBOX_DOCKER_NETWORK:-bridge}
 SBX_NAME=$CONTAINER
 SBX_WORKDIR=/work
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -125,7 +139,7 @@ WorkingDirectory=$ROOT
 EnvironmentFile=$ROOT/.env
 EnvironmentFile=$ROOT/.env.docker
 EnvironmentFile=$DATA_DIR/runtime.env
-ExecStart="$BUN" "$ROOT/packages/gateway/src/index.ts"
+ExecStart="$BUN" --no-env-file "$ROOT/packages/gateway/src/index.ts"
 Restart=always
 RestartSec=5
 KillMode=control-group
@@ -137,7 +151,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now "$SERVICE"
+systemctl enable "$SERVICE"
+systemctl restart "$SERVICE"
 
 cat <<EOF
 

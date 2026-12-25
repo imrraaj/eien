@@ -1,3 +1,4 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { DEFAULT_IMAGE_LIMITS } from "@earendil-works/pi-durable/tools";
 import { formatBytes } from "@eien/core";
@@ -14,12 +15,11 @@ import type { InvalidPath } from "./files.ts";
 /** Moving files between the host and the sandbox, in both directions. */
 
 /** `send_file` pointed at something that is not a regular file. */
-export class NotAFile extends TaggedError("NotAFile")<{ path: string; message: string }> {}
+export class NotAFile extends TaggedError("NotAFile")<{ message: string }> {}
 
 /** `send_file` from a conversation no chat owns (subagents report through their parent). */
 export class NoChat extends TaggedError("NoChat")<{ message: string }> {}
 
-/** Stat a path inside the sandbox. */
 async function statSandboxFile(
     sandbox: Sandbox,
     remotePath: string,
@@ -34,34 +34,20 @@ async function statSandboxFile(
     return Result.ok({ type: (rawType ?? "").toLowerCase(), size: Number.isFinite(size) ? size : 0 });
 }
 
-/** Create a directory (and parents) inside the sandbox. */
-async function makeSandboxDir(sandbox: Sandbox, dir: string): Promise<Result<void, CommandFailed>> {
-    const run = await sandbox.exec(`mkdir -p -- ${shellQuote(dir)}`, { timeoutMs: 15_000 });
-    return run.exitCode === 0
-        ? Result.ok(undefined)
-        : Result.err(commandFailed(run.exitCode, run.output, `could not create ${dir}`));
-}
-
 /** Formats the image processor decodes. */
 const IMAGE_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"]);
 /** Decoding needs many times the file's size in memory; a larger image is only stored. */
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-export interface ImageBlock {
-    type: "image";
-    data: string;
-    mimeType: string;
-}
-
 /** What the model gets for one user message. */
 export interface Intake {
     text: string;
     /** The attached images it can look at, in order. */
-    images: Array<ImageBlock>;
+    images: Array<ImageContent>;
 }
 
 /** The attachment as the model can see it; undefined when it is no image, or one that cannot be decoded. */
-async function toImage(file: Attachment, processor: ImageProcessor): Promise<ImageBlock | undefined> {
+async function toImage(file: Attachment, processor: ImageProcessor): Promise<ImageContent | undefined> {
     if (!IMAGE_TYPES.has(file.mime) || file.size > MAX_IMAGE_BYTES) {
         return undefined;
     }
@@ -91,9 +77,12 @@ export async function intake(
 
     try {
         return await Result.gen(async function* () {
-            yield* Result.await(makeSandboxDir(sandbox, dir));
+            const made = await sandbox.exec(`mkdir -p -- ${shellQuote(dir)}`, { timeoutMs: 15_000 });
+            if (made.exitCode !== 0) {
+                yield* commandFailed(made.exitCode, made.output, `could not create ${dir}`);
+            }
             const notes: Array<string> = [];
-            const images: Array<ImageBlock> = [];
+            const images: Array<ImageContent> = [];
             for (const [index, file] of attachments.entries()) {
                 const remote = `${dir}/${Date.now().toString(36)}-${index}-${file.name}`;
                 yield* Result.await(sandbox.copyIn(file.localPath, remote));
@@ -121,19 +110,20 @@ export function exportFile(
     path: string,
     caption: string | undefined,
     send: (message: OutboundMessage) => Promise<Result<void, DeliveryFailed>>,
+    signal?: AbortSignal,
 ): Promise<Result<string, InvalidPath | CommandFailed | NotAFile | DeliveryFailed>> {
     return Result.gen(async function* () {
         const remotePath = yield* resolvePath(sandbox.root, path);
         const info = yield* Result.await(statSandboxFile(sandbox, remotePath));
         if (!info.type.includes("regular")) {
-            yield* new NotAFile({ path: remotePath, message: `${remotePath} is not a regular file (${info.type})` });
+            yield* new NotAFile({ message: `${remotePath} is not a regular file (${info.type})` });
         }
 
         const dir = await mkdtemp(join(tmpdir(), "eien-out-"));
         try {
-            const name = basename(remotePath) || "file";
+            const name = basename(remotePath);
             const localPath = join(dir, name);
-            yield* Result.await(sandbox.copyOut(remotePath, localPath));
+            yield* Result.await(sandbox.copyOut(remotePath, localPath, { signal }));
             yield* Result.await(send({ kind: "file", localPath, name, size: info.size, caption }));
             return Result.ok(`sent ${name} (${formatBytes(info.size)}) to the chat`);
         } finally {

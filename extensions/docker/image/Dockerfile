@@ -6,7 +6,6 @@ ARG INSTALL_BROWSER=1
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     HOME=/home/agent \
-    XDG_CACHE_HOME=/home/agent/.cache \
     NPM_CONFIG_PREFIX=/home/agent/.npm-global \
     PATH=/home/agent/.npm-global/bin:/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 

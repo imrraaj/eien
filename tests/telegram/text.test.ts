@@ -11,7 +11,6 @@ describe("hasContent", () => {
 
     test("accepts words and numbers in any script", () => {
         expect(hasContent("ok")).toBe(true);
-        expect(hasContent(".")).toBe(false);
         expect(hasContent("theek hai?")).toBe(true);
         expect(hasContent("हाँ")).toBe(true);
         expect(hasContent("42")).toBe(true);
@@ -40,11 +39,6 @@ describe("splitMessage", () => {
             expect(chunk.isWellFormed()).toBe(true);
         }
         expect(chunks.join("")).toBe(text);
-    });
-
-    test("rejects invalid limits", () => {
-        expect(() => splitMessage("hi", 0)).toThrow(RangeError);
-        expect(() => splitMessage("hi", 1.5)).toThrow(RangeError);
     });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { groupGate, messageMentionsBot, stripMention } from "../../packages/telegram/src/mentions.ts";
+import { groupGate, stripMention } from "../../packages/telegram/src/mentions.ts";
 
 const bot = "eienbot";
 const botId = 9_250_249_177;
@@ -20,27 +20,40 @@ describe("groupGate", () => {
         });
     });
 
-    test("uses Telegram mention entities", () => {
-        const text = "@eienbot what is btc?";
-        expect(
-            messageMentionsBot({
-                text,
-                botUsername: bot,
-                botId,
-                entities: [{ type: "mention", offset: 0, length: 9 }],
-            }),
-        ).toBe(true);
+    test("responds to a mention by name, which only an entity marks", () => {
+        const entities = [{ type: "text_mention", user: { id: botId } }];
+        expect(groupGate({ ...base, isGroup: true, text: "you there?", entities }).respond).toBe(true);
+        const other = [{ type: "text_mention", user: { id: 5 } }];
+        expect(groupGate({ ...base, isGroup: true, text: "you there?", entities: other }).respond).toBe(false);
     });
 
-    test("uses text_mention entities for the bot id", () => {
-        expect(
-            messageMentionsBot({
-                text: "eien what is btc?",
-                botUsername: bot,
-                botId,
-                entities: [{ type: "text_mention", offset: 0, length: 4, user: { id: botId } }],
-            }),
-        ).toBe(true);
+    test("finds a mention next to a script that is written without spaces", () => {
+        expect(groupGate({ ...base, isGroup: true, text: "@eienbot你好" })).toEqual({ respond: true, text: "你好" });
+        expect(groupGate({ ...base, isGroup: true, text: "你好@eienbot" }).respond).toBe(true);
+    });
+
+    test("does not take a path, a link, or an address for its name", () => {
+        const texts = [
+            "look at https://github.com/raj/eien/pull/3",
+            "ls /work/eien",
+            "see eien/src and eien.example.com",
+            "mail bob@eienbot.com",
+        ];
+        for (const text of texts) {
+            expect(groupGate({ ...base, isGroup: true, text }).respond).toBe(false);
+            expect(groupGate({ ...base, isGroup: true, text: `@eienbot ${text}` })).toEqual({ respond: true, text });
+        }
+        expect(groupGate({ ...base, isGroup: true, text: "thanks, eien." }).respond).toBe(true);
+    });
+
+    test("keeps its name in the sentence when a mention or reply already addressed it", () => {
+        const text = "what does eien mean?";
+        expect(groupGate({ ...base, isGroup: true, text: `@eienbot ${text}` }).text).toBe(text);
+        expect(groupGate({ ...base, isGroup: true, replyToBot: true, text }).text).toBe(text);
+    });
+
+    test("leaves a command for another bot alone, even in a reply", () => {
+        expect(groupGate({ ...base, isGroup: true, replyToBot: true, text: "/stop@otherbot" }).respond).toBe(false);
     });
 
     test("mention matching is case-insensitive", () => {
@@ -122,13 +135,6 @@ describe("groupGate", () => {
             const text = "/setmodel eien/gpt";
             expect(groupGate({ ...base, isGroup, text }).text).toBe(text);
         }
-    });
-
-    test("accepts custom bot names", () => {
-        expect(groupGate({ ...base, isGroup: true, text: "helper ping", botNames: ["helper"] })).toEqual({
-            respond: true,
-            text: "ping",
-        });
     });
 
     test("responds to the bot's own username as a name", () => {

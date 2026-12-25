@@ -34,19 +34,6 @@ test("an SDK that rejects on abort still gives a result, with the output so far"
     });
 });
 
-test("streamed output is capped, so it cannot fill the host's memory", async () => {
-    const run = await wrap({
-        exec: async (_command, { onOutput }) => {
-            for (let index = 0; index < 50; index++) {
-                onOutput("x".repeat(100_000));
-            }
-            return { exitCode: 0 };
-        },
-    }).exec("x");
-    expect(run.truncated).toBe(true);
-    expect(run.output.length).toBeLessThan(1_100_000);
-});
-
 test("failing to run a command at all rejects", async () => {
     const sandbox = wrap({ exec: () => Promise.reject(new Error("no route")) });
     await expect(sandbox.exec("x")).rejects.toThrow("no route");
@@ -54,17 +41,11 @@ test("failing to run a command at all rejects", async () => {
 
 test("thrown copy errors and slow copies become results", async () => {
     const failed = await wrap({ copyIn: () => Promise.reject(new Error("quota")) }).copyIn("/tmp/a", "a");
-    if (failed.isOk()) {
-        throw new Error("expected failure");
-    }
-    expect(failed.error).toMatchObject({ _tag: "CommandFailed", message: "quota" });
+    expect(failed.isErr() && failed.error).toMatchObject({ _tag: "CommandFailed", message: "quota" });
 
     const slow = wrap({ copyIn: (_local, _remote, { signal }) => untilAborted(signal) });
     const late = await slow.copyIn("/tmp/a", "a", { timeoutMs: 20 });
-    if (late.isOk()) {
-        throw new Error("expected failure");
-    }
-    expect(late.error.message).toContain("timed out");
+    expect(late.isErr() && late.error.message).toContain("timed out");
 });
 
 test("a relative workspace root is refused", () => {

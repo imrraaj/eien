@@ -19,9 +19,10 @@ describe("quoteBlock", () => {
         ).toBe("[replying to Ada (@ada), user id: 42]\n> first line\n> second line\n[end of quoted message]");
     });
 
-    test("falls back to a chat name for channel posts", () => {
-        expect(quoteBlock({ kind: "link", source: "y22 trades", text: "hi", link: "https://t.me/y22_trades/1" })).toBe(
-            "[linked message from y22 trades (https://t.me/y22_trades/1)]\n> hi\n[end of quoted message]",
+    test("names the link of a linked message", () => {
+        const author = { id: "-100", name: "y22 trades" };
+        expect(quoteBlock({ kind: "link", author, text: "hi", link: "https://t.me/y22_trades/1" })).toBe(
+            "[linked message from y22 trades, user id: -100 (https://t.me/y22_trades/1)]\n> hi\n[end of quoted message]",
         );
     });
 

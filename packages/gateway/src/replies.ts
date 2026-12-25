@@ -1,6 +1,7 @@
 import { formatDuration } from "@eien/agent";
 import type { ScheduleInfo } from "@eien/agent";
 import cronstrue from "cronstrue";
+import { scrubDashes } from "./outbox.ts";
 
 /** What commands answer, as Markdown; each service renders it its own way. */
 
@@ -16,7 +17,7 @@ function table(header: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<
 }
 
 /** A moment on the user's clock, short enough for a phone: "Fri 1 Jan, 10:01". */
-function clock(at: number, now: number, timeZone: string | undefined): string {
+function clock(at: number, now: number, timeZone: string): string {
     return new Intl.DateTimeFormat("en-GB", {
         timeZone,
         weekday: "short",
@@ -38,7 +39,16 @@ function repeats({ cron, everyMs }: ScheduleInfo): string {
     return everyMs === undefined ? "once" : `every ${formatDuration(everyMs)}`;
 }
 
-export function schedulesReply(items: ReadonlyArray<ScheduleInfo>, now: number, timeZone?: string): string {
+/** How a name looks in a reply. */
+const shown = (name: string): string => scrubDashes(name).replaceAll(/\s+/g, " ").trim();
+
+/** The schedule the user means by `typed`: its name, or its name as the bot shows it. */
+export function scheduleNamed(items: ReadonlyArray<ScheduleInfo>, typed: string): string | undefined {
+    const names = items.map(({ name }) => name);
+    return names.find((name) => name === typed) ?? names.find((name) => shown(name) === shown(typed));
+}
+
+export function schedulesReply(items: ReadonlyArray<ScheduleInfo>, now: number, timeZone: string): string {
     if (items.length === 0) {
         return "No schedules.";
     }
@@ -52,11 +62,11 @@ export function schedulesReply(items: ReadonlyArray<ScheduleInfo>, now: number, 
     });
     return [
         table(["Name", "Next", ...(repeating ? ["Repeats"] : [])], rows),
-        `${timeZone === undefined ? "" : `Times are in ${literal(timeZone)}. `}Cancel one with /unschedule and its name.`,
+        `Times are in ${literal(timeZone)}. Cancel one with /unschedule and its name.`,
     ].join("\n\n");
 }
 
-export interface Command {
+interface Command {
     name: string;
     usage?: string;
     description: string;

@@ -12,11 +12,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT_DIR="$(cd ../.. && pwd)"
 
-# Backend settings live in .env.sbx so the shell and the bot agree.
+# Backend settings live in .env.sbx so the shell and the bot agree. As for the bot, a
+# variable the shell already has wins over the file.
 if [[ -f "$ROOT_DIR/.env.sbx" ]]; then
+  shell_env="$(export -p)"
   set -a
   . "$ROOT_DIR/.env.sbx"
   set +a
+  eval "$shell_env"
 fi
 
 SBX_NAME="${SBX_NAME:-agent-1}"
@@ -52,7 +55,7 @@ sbx exec "$SBX_NAME" bash -lc '
     ffmpeg imagemagick pandoc poppler-utils file
   ffmpeg -version | head -1
   pandoc --version | head -1
-  magick -version | head -1
+  convert -version | head -1
 '
 
 echo "installing agent-browser (headless Chrome for the agent) in '$SBX_NAME'"

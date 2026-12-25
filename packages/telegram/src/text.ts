@@ -20,11 +20,9 @@ export function declinesReply(text: string): boolean {
 /**
  * Split text into Telegram-sized chunks, preferring newline then space
  * boundaries. Never splits a surrogate pair (emoji, some CJK).
+ * `limit` must be at least 1.
  */
 export function splitMessage(text: string, limit = DEFAULT_LIMIT): Array<string> {
-    if (!Number.isInteger(limit) || limit < 1) {
-        throw new RangeError("limit must be a positive integer");
-    }
     if (text.length <= limit) {
         return [text];
     }
@@ -42,12 +40,12 @@ export function splitMessage(text: string, limit = DEFAULT_LIMIT): Array<string>
         }
 
         // Do not cut between a high and low surrogate.
-        if (cut > 0 && isHighSurrogate(rest.charCodeAt(cut - 1))) {
+        if (cut > 1 && isHighSurrogate(rest.charCodeAt(cut - 1))) {
             cut -= 1;
         }
 
         chunks.push(rest.slice(0, cut));
-        rest = rest.slice(cut).replace(/^\n/, "");
+        rest = rest.slice(cut).replace(/^[ \n]/, "");
     }
 
     if (rest.length > 0) {

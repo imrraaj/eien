@@ -18,14 +18,16 @@ rich messages, 20 MB downloads, 50 MB uploads, and typing
 indicators are all in `@eien/telegram`.
 
 - **Input services** implement `InputService` (`start(sink)`, `stop()`) and emit
-  `message` or `command` events. Attachments arrive as host temp files; the
+  `message`, `command` or `callback` (a tapped choice) events. Attachments arrive as host temp files; the
   runtime copies them into `/work/uploads`.
 - **Output services** implement `OutputService` (`send(chat, message)`) and
-  receive `text`, `file`, and `status` (`working`, `queued`, `idle`) messages.
-  A limit they cannot meet (a file too large, say) comes back as a typed
-  `DeliveryFailed`, never a throw.
-  Each renders them its own way or ignores them. A service can also contribute
-  a `promptHint`, which is added to the system prompt for its chats.
+  receive `text`, `partial` (an answer being written), `choices`, `file`, and
+  `status` (`working`, `queued`, `steered`, `stopped`, `idle`) messages. A limit
+  they cannot meet (a file too large, say) comes back as a typed
+  `DeliveryFailed`, never a throw. Each renders them its own way or ignores them.
+  A service can also contribute a `promptHint`, which is added to the system
+  prompt for its chats. One with group chats needs `isShared`: without it they
+  use the memory file of the private chats.
 - The gateway's outbox strips em dashes from everything the bot sends, whatever
   the service.
 
@@ -36,7 +38,7 @@ Adding a service means implementing both interfaces and listing it in `services`
 
 ```
 packages/core/        service contracts, env schema, logger, formatting
-prompts/              persona and system-prompt source files (SOUL.md)
+prompts/              persona (SOUL.md)
 packages/agent/       durable runtime, tools, file handling, schedules, subagents
 packages/telegram/    Telegram input + output service
 packages/gateway/     composition root, commands, and the outbox
@@ -59,7 +61,7 @@ deploy/               systemd setup and teardown, server runbook
   `packages/agent/src/tool-result.ts`: `Ok` becomes the tool output, `Err` a tool
   error carrying its message.
 - **Bugs and bad config still throw:** a missing token, a relative workspace root,
-  a duplicate service name, a missing binary. pi-durable task phases also throw by
+  a missing binary. pi-durable task phases also throw by
   contract.
 - **Untrusted data is parsed, not cast:** Zod for env and Exa responses, pi-schema
   for tool arguments (pi-durable builds the model's tool schemas from it).
@@ -67,7 +69,8 @@ deploy/               systemd setup and teardown, server runbook
 ## Checks
 
 ```bash
-bun run check    # tsc --noEmit + bun test
+bun run check    # tsc --noEmit, prettier --check, bun test
+bun run lint     # oxlint
 ```
 
 The suite includes pi-durable's storage conformance tests for SQLite under Bun

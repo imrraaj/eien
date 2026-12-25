@@ -14,17 +14,21 @@ describe("Placeholders", () => {
         expect(pending.take("c", "run")).toBeUndefined();
     });
 
-    test("cleanup only sees accepted requests and notices ones claimed meanwhile", () => {
+    test("cleanup claims accepted requests only, and none twice", () => {
         const pending = new Placeholders();
-        pending.add("c", "a", 1);
-        pending.add("c", "b", 2);
-        pending.add("c", "preparing", 3);
+        for (const [index, request] of ["a", "b", "preparing"].entries()) {
+            pending.add("c", request, index + 1);
+        }
+        pending.add("d", "other chat", 4);
         pending.admit("c", "a");
         pending.admit("c", "b");
-        expect(pending.admitted("c")).toEqual([1, 2]);
         pending.take("c", "a");
-        expect(pending.drop("c", 1)).toBe(false);
-        expect(pending.drop("c", 2)).toBe(true);
-        expect(pending.take("c", "preparing")).toBe(3);
+        expect(pending.takeAdmitted("c")).toEqual([2]);
+        expect(pending.takeAdmitted("c")).toEqual([]);
+        expect(pending.takeAll()).toEqual([
+            ["c", 3],
+            ["d", 4],
+        ]);
+        expect(pending.take("d", "other chat")).toBeUndefined();
     });
 });

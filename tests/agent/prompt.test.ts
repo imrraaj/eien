@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_INJECTED_MEMORY_BYTES, buildInstructions, loadSoul } from "../../packages/agent/src/prompt.ts";
+import {
+    MAX_INJECTED_MEMORY_BYTES,
+    buildInstructions,
+    loadSoul,
+    operatingManual,
+    workerManual,
+} from "../../packages/agent/src/prompt.ts";
 
 describe("system prompt", () => {
     test("ships the persona separately from the operating manual", async () => {
@@ -21,17 +27,18 @@ describe("system prompt", () => {
         expect(buildInstructions("BASE", "HINT", "  ")).not.toContain("## Memory contents");
     });
 
-    test("never cuts a character in half", () => {
+    test("caps the injected memory without halving a character, and points at memory_read", () => {
         const prompt = buildInstructions("BASE", undefined, `x${"é".repeat(MAX_INJECTED_MEMORY_BYTES)}`);
-        expect(prompt).toContain("memory truncated");
+        expect(prompt).toContain("memory truncated; call memory_read");
         expect(prompt).not.toContain("\uFFFD");
+        expect(Buffer.byteLength(prompt)).toBeLessThan(MAX_INJECTED_MEMORY_BYTES + 200);
     });
 
-    test("caps the injected memory and points at memory_read", () => {
-        const prompt = buildInstructions("BASE", undefined, "x".repeat(MAX_INJECTED_MEMORY_BYTES + 100));
-
-        expect(prompt).toContain("memory truncated");
-        expect(prompt).toContain("memory_read");
-        expect(prompt.length).toBeLessThan(MAX_INJECTED_MEMORY_BYTES + 500);
+    test("tells workers about the sandbox, but not about tools and contents they lack", () => {
+        const worker = workerManual("box", "/work", "SANDBOX NOTES");
+        expect(worker).toContain("SANDBOX NOTES");
+        expect(worker).not.toContain("## Memory");
+        expect(worker).not.toContain("## Scheduling");
+        expect(operatingManual("box", "/work", "SANDBOX NOTES")).toStartWith(worker);
     });
 });

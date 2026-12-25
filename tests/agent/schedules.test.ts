@@ -21,10 +21,15 @@ const iso = (at: number | undefined) => at && new Date(at).toISOString();
 
 const rejectionOf = (when: object) => rejection({ name: "a", prompt: "p", ...when });
 
+const inNewYork = (from: string, date: string) =>
+    planSchedule({ name: "a", prompt: "p", at: date }, new Set(), {
+        now: Date.parse(from),
+        timeZone: "America/New_York",
+    }).map((planned) => iso(planned.at));
+
 describe("planSchedule", () => {
     test("plans one-shot and repeating schedules", () => {
         expect(planSchedule({ name: "a", prompt: "p", delay: "2m" }, new Set(), clock).unwrap()).toEqual({
-            name: "a",
             prompt: "p",
             at: now + 120_000,
             everyMs: undefined,
@@ -41,6 +46,7 @@ describe("planSchedule", () => {
         expect(rejection({ name: "a", prompt: "p", delay: "31d" })).toContain("too long");
         expect(rejection({ name: "a", prompt: "p", delay: "1m", every: "often" })).toContain("invalid repeat");
         expect(rejection({ name: "a", prompt: "p", delay: "1m", every: "5s" })).toContain("at least 10s");
+        expect(rejection({ name: "a", prompt: "p", delay: "1m", every: "9999d" })).toContain("at most 365 days");
         expect(rejection({ name: "a", prompt: "p", delay: "1m" }, new Set(["a"]))).toContain("already exists");
     });
 });
@@ -62,6 +68,12 @@ describe("clock times", () => {
     test("keeps the hour when the clocks change", () => {
         const before = Date.parse("2027-03-13T14:00:00Z");
         expect(iso(nextCron("0 9 * * *", before, "America/New_York"))).toBe("2027-03-14T13:00:00.000Z");
+    });
+
+    test("reads a time in the second pass of the hour that repeats", () => {
+        expect(inNewYork("2027-11-07T05:10:00Z", "2027-11-07 01:45").unwrap()).toBe("2027-11-07T05:45:00.000Z");
+        expect(inNewYork("2027-11-07T06:10:00Z", "2027-11-07 01:45").unwrap()).toBe("2027-11-07T06:45:00.000Z");
+        expect(inNewYork("2027-11-07T06:50:00Z", "2027-11-07 01:45").isErr()).toBe(true);
     });
 
     test("rejects what cannot happen", () => {

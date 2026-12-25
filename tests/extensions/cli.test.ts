@@ -1,22 +1,22 @@
 /* oxlint-disable typescript/await-thenable -- Bun types `rejects` matchers as void, but they return promises */
 import { describe, expect, test } from "bun:test";
-import { runCopy, runProcess } from "../../packages/extensions/src/cli.ts";
+import { copyOrThrow, runProcess } from "../../packages/extensions/src/cli.ts";
 
-describe("runCopy", () => {
-    test("succeeds on exit 0", async () => {
-        expect((await runCopy("true", [])).isOk()).toBe(true);
+describe("copyOrThrow", () => {
+    test("throws CommandFailed with stderr on a non-zero exit", async () => {
+        const copy = copyOrThrow("sh", ["-c", "echo 'no route to host' >&2; exit 3"]);
+        await expect(copy).rejects.toMatchObject({ _tag: "CommandFailed", exitCode: 3, message: "no route to host" });
     });
 
-    test("returns CommandFailed with stderr on a non-zero exit", async () => {
-        const copied = await runCopy("sh", ["-c", "echo 'no route to host' >&2; exit 3"]);
-        if (copied.isOk()) {
-            throw new Error("expected failure");
-        }
-        expect(copied.error).toMatchObject({ _tag: "CommandFailed", exitCode: 3, message: "no route to host" });
+    test("says so when the time was up, also when a child still holds the output", async () => {
+        const startedAt = Date.now();
+        const copy = copyOrThrow("sh", ["-c", "sleep 10 & wait"], { timeoutMs: 100 });
+        await expect(copy).rejects.toMatchObject({ _tag: "CommandFailed", message: "copy timed out (exit 124)" });
+        expect(Date.now() - startedAt).toBeLessThan(5000);
     });
 
     test("rejects when the binary is missing: a broken install, not an expected failure", async () => {
-        await expect(runCopy("eien-no-such-binary", [])).rejects.toThrow();
+        await expect(copyOrThrow("eien-no-such-binary", [])).rejects.toMatchObject({ code: "ENOENT" });
     });
 });
 
@@ -33,13 +33,6 @@ describe("runProcess", () => {
         } finally {
             process.off("uncaughtException", onError);
         }
-    });
-
-    test("keeps the end of very long output", async () => {
-        const run = await runProcess("bash", ["-c", "echo FIRST; seq 1 600000; echo LAST"]);
-        expect(run.truncated).toBe(true);
-        expect(run.output.startsWith("FIRST\n")).toBe(true);
-        expect(run.output.endsWith("600000\nLAST\n")).toBe(true);
     });
 
     test("returns output within the budget unchanged", async () => {

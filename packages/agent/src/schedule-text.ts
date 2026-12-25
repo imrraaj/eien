@@ -17,7 +17,8 @@ export function parseDelay(input: string): number | undefined {
     for (const [, value, unit] of bare.matchAll(new RegExp(PART, "g"))) {
         total += Number(value) * (UNIT_MS[unit?.[0] ?? ""] ?? Number.NaN);
     }
-    return Number.isFinite(total) && total > 0 ? Math.round(total) : undefined;
+    const rounded = Math.round(total);
+    return Number.isFinite(rounded) && rounded > 0 ? rounded : undefined;
 }
 
 function pair(total: number, size: number, big: string, small: string): string {

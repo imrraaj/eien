@@ -7,7 +7,7 @@ import {
     defineTask,
     defineTool,
 } from "@earendil-works/pi-durable";
-import type { ConversationId, EntryId, Tx } from "@earendil-works/pi-durable";
+import type { AgentChange, ConversationId, EntryId, Tx } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { answerText } from "./entries.ts";
 import { toolResult } from "./tool-result.ts";
@@ -118,7 +118,7 @@ const Reporter = defineTask<ReporterInput, ReporterState, null>({
 
 /** System prompt of a worker: its role, then what it must know about the environment it works in. */
 export function workerInstructions(name: string, manual: string): string {
-    const role = `You are the subagent "${name}". Work autonomously and answer the main agent's requests with a concise report. You report to the main agent, not to the user: the subagent tool is not available to you, and send_file does not work. Give the path of any file worth sending.`;
+    const role = `You are the subagent "${name}". Work autonomously and answer the main agent's requests with a concise report. You report to the main agent, not to the user: the subagent and schedule tools are not available to you, and send_file does not work. Give the path of any file worth sending. What the user asked to be remembered is not in this prompt: call memory_read when their preferences or project rules may matter.`;
     return [role, manual].filter(Boolean).join("\n\n");
 }
 
@@ -129,10 +129,10 @@ export async function subagentsOf(tx: Tx, conversationId: ConversationId): Promi
 }
 
 /**
- * Persistent background workers, told about their environment by `manual`. Children get every
- * extension but this one, so they cannot spawn more.
+ * Persistent background workers, set up with `settingsFor` on top of what they copy from the chat.
+ * Children get every extension but this one, so they cannot spawn more.
  */
-export function createSubagentExtension(manual: string) {
+export function createSubagentExtension(settingsFor: (name: string) => AgentChange) {
     const subagentTool = defineTool({
         name: "subagent",
         description:
@@ -143,14 +143,8 @@ export function createSubagentExtension(manual: string) {
             message: opt(str()),
             followUp: opt(bool()),
         }),
-        replay: "unsafe",
         execute: async (args, api, callContext) => {
             const { action, name, message, followUp } = args;
-            const reply = (text: string, conversationId?: ConversationId) => ({
-                output: [{ type: "text" as const, text }],
-                ...(conversationId === undefined || name === undefined ? null : { details: { name, conversationId } }),
-            });
-
             const agents = (await api.snapshot(Subagents, api.conversationId, callContext))?.agents ?? {};
             const find = (each: string) => (Object.hasOwn(agents, each) ? agents[each] : undefined);
 
@@ -167,7 +161,7 @@ export function createSubagentExtension(manual: string) {
                     const busy = (await api.snapshot(LiveDoc, found.conversationId, callContext))?.run !== undefined;
                     lines.push(`${each}: ${busy ? "working" : "idle"}`);
                 }
-                return reply(lines.length === 0 ? "No subagents." : lines.join("\n"));
+                return toolResult(lines.length === 0 ? "No subagents." : lines.join("\n"));
             }
 
             if (name === undefined) {
@@ -181,10 +175,7 @@ export function createSubagentExtension(manual: string) {
                 }
                 const target = await api.conversation(agent.conversationId, callContext);
                 await target?.abort(callContext);
-                return reply(`Stopped ${name}.`, agent.conversationId);
-            }
-            if (action === "send" && !agent) {
-                return refuse(`No subagent named ${name}.`);
+                return toolResult(`Stopped ${name}.`);
             }
 
             if (message === undefined) {
@@ -201,8 +192,8 @@ export function createSubagentExtension(manual: string) {
                     const anchor = await tx.createTask(Anchor, null, background);
                     const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
                     await configure(tx, child.id, {
+                        ...settingsFor(name),
                         extensions: { remove: [extension] },
-                        instructions: workerInstructions(name, manual),
                     });
                     state.agents[name] = { conversationId: child.id, reported: [] };
                 }
@@ -213,13 +204,13 @@ export function createSubagentExtension(manual: string) {
                 }
                 const input = { name, conversationId, message, followUp: action === "send" && followUp === true };
                 await tx.createTask(Reporter, input, background);
-                return { text: action === "send" ? `Sent to ${name}.` : `Started ${name}.`, conversationId };
+                return { text: action === "send" ? `Sent to ${name}.` : `Started ${name}.` };
             }, callContext);
 
             if (outcome.refused !== undefined) {
                 return refuse(outcome.refused);
             }
-            return reply(outcome.text, outcome.conversationId);
+            return toolResult(outcome.text);
         },
     });
 

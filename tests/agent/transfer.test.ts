@@ -4,22 +4,17 @@ import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { DeliveryFailed } from "../../packages/core/src/index.ts";
 import type { OutboundMessage } from "../../packages/core/src/index.ts";
 import { exportFile, intake } from "../../packages/agent/src/transfer.ts";
-import type { ExecResult, Sandbox } from "../../packages/sandbox/src/types.ts";
+import { CommandFailed } from "../../packages/sandbox/src/errors.ts";
+import type { ExecResult } from "../../packages/sandbox/src/types.ts";
+import { fakeSandbox, run } from "./fake-sandbox.ts";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const run = (output: string, exitCode = 0): ExecResult => ({ output, exitCode, timedOut: false, truncated: false });
-
-function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: Array<string> } {
+function sandbox(reply: (command: string) => ExecResult) {
     const copiedIn: Array<string> = [];
-    return {
-        driver: "fake",
-        name: "fake",
-        root: "/work",
-        copiedIn,
-        exec: async (command) => reply(command),
+    const fake = fakeSandbox(reply, {
         copyIn: async (_local, remote) => {
             copiedIn.push(remote);
             return Result.ok(undefined);
@@ -28,7 +23,8 @@ function sandbox(reply: (command: string) => ExecResult): Sandbox & { copiedIn: 
             await writeFile(local, "data");
             return Result.ok(undefined);
         },
-    };
+    });
+    return { ...fake, copiedIn };
 }
 
 const images = await createNodePhotonImages({ worker: false });
@@ -48,6 +44,20 @@ describe("exportFile", () => {
         );
         expect(result.unwrap()).toBe("sent a.txt (4 B) to the chat");
         expect(sent[0]).toMatchObject({ kind: "file", name: "a.txt", size: 4, caption: "here" });
+    });
+
+    test("hands the stop signal to the copy", async () => {
+        const { signal } = new AbortController();
+        const seen: Array<AbortSignal | undefined> = [];
+        const box = fakeSandbox(() => run("regular file|4"), {
+            copyOut: async (_remote, _local, options) => {
+                seen.push(options?.signal);
+                return Result.err(new CommandFailed({ exitCode: 130, output: "", message: "copy stopped" }));
+            },
+        });
+        const result = await exportFile(box, "a.txt", undefined, never, signal);
+        expect(result.isErr() && result.error.message).toBe("copy stopped");
+        expect(seen).toEqual([signal]);
     });
 
     test("passes each failure through as a typed error", async () => {

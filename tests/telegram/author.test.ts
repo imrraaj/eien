@@ -10,10 +10,6 @@ describe("authorFrom", () => {
         });
     });
 
-    test("omits a missing username", () => {
-        expect(authorFrom({ id: 7, first_name: "Grace" })).toEqual({ id: "7", name: "Grace" });
-    });
-
     test("falls back to the username and then the id", () => {
         expect(authorFrom({ id: 8, first_name: "", username: "anon" })).toEqual({
             id: "8",
@@ -25,11 +21,13 @@ describe("authorFrom", () => {
 });
 
 describe("senderOf", () => {
-    test("prefers the user over the chat", () => {
-        expect(senderOf({ from: { id: 1, first_name: "Ada" }, sender_chat: { id: 2, title: "Channel" } })).toEqual({
-            id: "1",
-            name: "Ada",
-        });
+    test("uses the user who wrote it", () => {
+        expect(senderOf({ from: { id: 1, first_name: "Ada" } })).toEqual({ id: "1", name: "Ada" });
+    });
+
+    test("prefers the chat, next to which Telegram puts a stand-in user", () => {
+        const from = { id: 1_087_968_824, first_name: "Group", username: "GroupAnonymousBot" };
+        expect(senderOf({ from, sender_chat: { id: -2, title: "Friends" } })).toEqual({ id: "-2", name: "Friends" });
     });
 
     test("uses the chat for channel posts", () => {

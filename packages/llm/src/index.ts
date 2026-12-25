@@ -11,7 +11,7 @@ import {
     saveSelection,
     selectionPath,
 } from "./config.ts";
-import type { ModelCatalogEntry, ModelConfig, ModelSelection, ProviderConfig } from "./config.ts";
+import type { ModelConfig, ModelSelection, ModelsFile, ProviderConfig } from "./config.ts";
 
 export * from "./config.ts";
 
@@ -26,14 +26,23 @@ function openRouterHeaders(baseURL: string): Record<string, string> {
         : {};
 }
 
-function modelFromConfig(provider: string, baseUrl: string, model: ModelConfig, env: Env): Model<"openai-completions"> {
+function modelFromConfig(
+    provider: string,
+    { baseUrl, headers = openRouterHeaders(baseUrl) }: ProviderConfig,
+    model: ModelConfig,
+    env: Env,
+): Model<"openai-completions"> {
     return {
         id: model.id,
         name: model.name ?? model.id,
         api: "openai-completions",
         provider,
         baseUrl,
+        // Sent from here; headers of the provider are not.
+        headers,
         reasoning: model.reasoning ?? false,
+        // Nothing here chooses a thinking level: leave it to the model instead of asking for none.
+        thinkingLevelMap: { off: null },
         input: model.input ?? ["text"],
         cost: ZERO_COST,
         contextWindow: model.contextWindow ?? env.LLM_CONTEXT_WINDOW,
@@ -49,7 +58,8 @@ function apiKeyAuth(provider: string, config: ProviderConfig) {
             resolve: async () => {
                 const key = config.apiKey ?? (config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined);
                 if (key === undefined) {
-                    return { auth: {}, source: "keyless" };
+                    // pi-ai refuses to send a request without a key; servers that need none ignore it.
+                    return { auth: { apiKey: "unused" }, source: "keyless" };
                 }
                 return { auth: { apiKey: key }, source: config.apiKeyEnv ?? "models.json" };
             },
@@ -68,13 +78,15 @@ function resolveModelId(env: Env): string {
 
 export interface Llm {
     models: MutableModels;
-    catalog: ReadonlyArray<ModelCatalogEntry>;
+    catalog: ReadonlyArray<ModelSelection>;
     /** The active model; `/setmodel` changes it. */
     readonly selection: ModelSelection;
     /** Switch the active model, or return undefined when nothing matches. */
     select(input: string): ModelSelection | undefined;
-    /** Providers whose `apiKeyEnv` names a variable that is not set; their requests go out without a key. */
+    /** Providers whose `apiKeyEnv` names a variable that is not set; their requests go out without a usable key. */
     readonly missingKeys: ReadonlyArray<{ provider: string; variable: string }>;
+    /** Models chosen earlier, or in `models.json`, that are not in the catalog. */
+    readonly unknownModels: ReadonlyArray<string>;
     /** Persist a selection so it survives restarts. */
     remember(selection: ModelSelection): void;
 }
@@ -85,69 +97,40 @@ export interface Llm {
  */
 export function createLlm(env: Env): Llm {
     const filePath = modelsPath(env);
-    const file = loadModelsFile(filePath);
+    const listed = loadModelsFile(filePath);
+    if (!listed && env.MODELS_PATH !== undefined) {
+        throw new Error(`MODELS_PATH names ${filePath}, which does not exist.`);
+    }
+    const file = listed ?? catalogFromEnv(env);
     const models = createModels();
-    const catalog: Array<ModelCatalogEntry> = [];
+    const catalog: Array<ModelSelection> = [];
 
-    if (file === undefined) {
-        // No JSON catalog: keep the original single-provider env path working.
-        const id = resolveModelId(env);
-        const settings = resolveLlmSettings(env);
-        const ref = refOf(PROVIDER_ID, id);
+    for (const [providerId, config] of Object.entries(file.providers)) {
         models.setProvider(
             createProvider({
-                id: PROVIDER_ID,
-                name: "eien",
-                baseUrl: settings.baseURL,
-                headers: settings.headers,
-                auth: {
-                    apiKey: {
-                        name: "LLM API key",
-                        resolve: async () => ({ auth: { apiKey: settings.apiKey }, source: "LLM_API_KEY" }),
-                    },
-                },
-                models: [modelFromConfig(PROVIDER_ID, settings.baseURL, { id }, env)],
+                id: providerId,
+                name: config.name ?? providerId,
+                baseUrl: config.baseUrl,
+                auth: apiKeyAuth(providerId, config),
+                models: config.models.map((model) => modelFromConfig(providerId, config, model, env)),
                 api: openAICompletionsApi(),
             }),
         );
-        catalog.push({ provider: PROVIDER_ID, modelId: id, ref, name: id });
-    } else {
-        for (const [providerId, config] of Object.entries(file.providers)) {
-            const headers = config.headers ?? openRouterHeaders(config.baseUrl);
-            models.setProvider(
-                createProvider({
-                    id: providerId,
-                    name: config.name ?? providerId,
-                    baseUrl: config.baseUrl,
-                    headers,
-                    auth: apiKeyAuth(providerId, config),
-                    models: config.models.map((model) => modelFromConfig(providerId, config.baseUrl, model, env)),
-                    api: openAICompletionsApi(),
-                }),
-            );
-            for (const model of config.models) {
-                catalog.push({
-                    provider: providerId,
-                    modelId: model.id,
-                    ref: refOf(providerId, model.id),
-                    name: model.name ?? model.id,
-                });
-            }
-        }
-        if (catalog.length === 0) {
-            throw new Error(`${filePath} has no providers with models.`);
+        for (const model of config.models) {
+            catalog.push({ provider: providerId, modelId: model.id, ref: refOf(providerId, model.id) });
         }
     }
-
-    const wanted = loadSelectionFile(selectionPath(env)) ?? file?.selected;
-    const restored = wanted === undefined ? undefined : resolveSelection(wanted, catalog);
-    const initial = restored ?? catalog[0];
+    // A remembered model may be gone from the catalog; the operator's choice comes next.
+    const wanted = [loadSelectionFile(selectionPath(env)), file.selected].filter((ref) => ref !== undefined);
+    const found = wanted.map((ref) => ({ ref, model: resolveSelection(ref, catalog) }));
+    const initial = found.find(({ model }) => model !== undefined)?.model ?? catalog[0];
     if (!initial) {
-        throw new Error("No models configured.");
+        throw new Error(`${filePath} has no providers with models.`);
     }
+    const unknownModels = found.flatMap(({ ref, model }) => (model === undefined ? [ref] : []));
     let selection: ModelSelection = initial;
 
-    const missingKeys = Object.entries(file?.providers ?? {}).flatMap(([provider, { apiKey, apiKeyEnv }]) =>
+    const missingKeys = Object.entries(file.providers).flatMap(([provider, { apiKey, apiKeyEnv }]) =>
         apiKey === undefined && apiKeyEnv !== undefined && !process.env[apiKeyEnv]
             ? [{ provider, variable: apiKeyEnv }]
             : [],
@@ -157,6 +140,7 @@ export function createLlm(env: Env): Llm {
         models,
         catalog,
         missingKeys,
+        unknownModels,
         get selection() {
             return selection;
         },
@@ -173,24 +157,17 @@ export function createLlm(env: Env): Llm {
     };
 }
 
-/** pi-ai model registry only; kept for callers that just need the provider collection. */
-export function createModelsRegistry(env: Env): MutableModels {
-    return createLlm(env).models;
-}
-
-interface LlmSettings {
-    baseURL: string;
-    apiKey: string;
-    headers: Record<string, string>;
-}
-
-/** Resolve an OpenAI-compatible endpoint from env. OpenRouter is the default. */
-function resolveLlmSettings(env: Env): LlmSettings {
-    const apiKey = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY;
+/** The single endpoint the environment describes, as a catalog of one model. OpenRouter is the default. */
+function catalogFromEnv(env: Env): ModelsFile {
+    const id = resolveModelId(env);
+    const baseUrl = env.LLM_BASE_URL ?? env.OPENROUTER_BASE_URL;
+    // Its key is for OpenRouter only, not for whatever LLM_BASE_URL names.
+    const forOpenRouter = env.LLM_BASE_URL === undefined || new URL(baseUrl).hostname === "openrouter.ai";
+    const apiKey = env.LLM_API_KEY ?? (forOpenRouter ? env.OPENROUTER_API_KEY : undefined);
     if (!apiKey) {
-        throw new Error("No LLM API key configured. Set LLM_API_KEY (or OPENROUTER_API_KEY) in .env.");
+        throw new Error(
+            `No LLM API key configured. Set LLM_API_KEY${forOpenRouter ? " (or OPENROUTER_API_KEY)" : ""} in .env.`,
+        );
     }
-
-    const baseURL = env.LLM_BASE_URL ?? env.OPENROUTER_BASE_URL;
-    return { baseURL, apiKey, headers: openRouterHeaders(baseURL) };
+    return { providers: { [PROVIDER_ID]: { name: "eien", baseUrl, apiKey, models: [{ id }] } } };
 }

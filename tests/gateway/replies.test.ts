@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { factsReply, helpReply, literal, schedulesReply } from "../../packages/gateway/src/replies.ts";
+import { factsReply, helpReply, literal, scheduleNamed, schedulesReply } from "../../packages/gateway/src/replies.ts";
 import { plainText, toRichMessages } from "../../packages/telegram/src/markdown.ts";
 
 /** What the reader sees: every block's type and the text of its cells. */
@@ -17,7 +17,7 @@ const now = Date.parse("2026-12-24T10:00:00Z");
 
 describe("schedulesReply", () => {
     test("says so when there are none", () => {
-        expect(schedulesReply([], now)).toBe("No schedules.");
+        expect(schedulesReply([], now, "UTC")).toBe("No schedules.");
     });
 
     test("lists one-time schedules, soonest first, without a column for repeats", () => {
@@ -49,6 +49,19 @@ describe("schedulesReply", () => {
             ["c", "Thu 24 Dec, 10:02\nin 2m", "once"],
         ]);
     });
+});
+
+test("a schedule is found by its name, also as the bot shows it", () => {
+    const items = ["daily — report", "two  spaces", "daily, report 2"].map((name) => ({
+        name,
+        prompt: "p",
+        nextAt: 0,
+    }));
+    expect(scheduleNamed(items, "daily — report")).toBe("daily — report");
+    expect(scheduleNamed(items, "daily, report")).toBe("daily — report");
+    expect(scheduleNamed(items, "two spaces")).toBe("two  spaces");
+    expect(scheduleNamed(items, "daily, report 2")).toBe("daily, report 2");
+    expect(scheduleNamed(items, "daily")).toBeUndefined();
 });
 
 test("help and status are tables", () => {

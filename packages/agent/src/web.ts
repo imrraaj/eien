@@ -44,6 +44,13 @@ function unwrap(message: z.infer<typeof RpcResponse>, id: number): Result<unknow
     return Result.ok(message.result);
 }
 
+/** The whole body; the connection can still drop after the headers arrived. */
+const bodyOf = (response: Response): Promise<Result<string, WebFailed>> =>
+    Result.tryPromise({
+        try: () => response.text(),
+        catch: (cause) => failed(`the web service broke off its answer: ${String(cause)}`, cause),
+    });
+
 /** The JSON-RPC response with `id`, from a JSON body or an SSE stream. */
 async function readRpcResponse(response: Response, id: number): Promise<Result<unknown, WebFailed>> {
     if ((response.headers.get("content-type") ?? "").includes("application/json")) {
@@ -51,7 +58,11 @@ async function readRpcResponse(response: Response, id: number): Promise<Result<u
         return parsed.success ? unwrap(parsed.data, id) : Result.err(failed("invalid MCP response"));
     }
 
-    for (const line of (await response.text()).split(/\r?\n/)) {
+    const body = await bodyOf(response);
+    if (body.isErr()) {
+        return body;
+    }
+    for (const line of body.value.split(/\r?\n/)) {
         if (!line.startsWith("data:")) {
             continue;
         }
@@ -98,8 +109,8 @@ function httpUrl(value: string): Result<string, InvalidWebInput> {
 }
 
 export interface WebClient {
-    search(query: string, numResults?: number): Promise<Result<string, WebError>>;
-    fetch(url: string): Promise<Result<string, WebError>>;
+    search(query: string, numResults?: number, signal?: AbortSignal): Promise<Result<string, WebError>>;
+    fetch(url: string, signal?: AbortSignal): Promise<Result<string, WebError>>;
 }
 
 /** web_search and web_fetch through Exa's hosted MCP endpoint, with one lazily opened session. */
@@ -114,14 +125,14 @@ export function createWebClient(options: WebOptions): WebClient {
         ...(options.exaApiKey ? { "x-api-key": options.exaApiKey } : null),
     });
 
-    const post = (body: object, sessionId: string | undefined, timeoutMs: number) =>
+    const post = (body: object, sessionId: string | undefined, timeoutMs: number, signal?: AbortSignal) =>
         Result.tryPromise({
             try: () =>
                 fetch(options.mcpUrl, {
                     method: "POST",
                     headers: headers(sessionId),
                     body: JSON.stringify(body),
-                    signal: AbortSignal.timeout(timeoutMs),
+                    signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
                 }),
             catch: (cause) => failed(`could not reach the web service: ${String(cause)}`, cause),
         });
@@ -142,9 +153,8 @@ export function createWebClient(options: WebOptions): WebClient {
                 ),
             );
             if (!response.ok) {
-                yield* failed(
-                    `MCP initialize failed (HTTP ${response.status}): ${(await response.text()).slice(0, 300)}`,
-                );
+                const body = yield* Result.await(bodyOf(response));
+                yield* failed(`MCP initialize failed (HTTP ${response.status}): ${body.slice(0, 300)}`);
             }
             const sessionId = response.headers.get("mcp-session-id");
             if (!sessionId) {
@@ -174,42 +184,51 @@ export function createWebClient(options: WebOptions): WebClient {
     const callTool = (
         name: string,
         args: Record<string, string | number | Array<string>>,
+        signal?: AbortSignal,
         retry = true,
     ): Promise<Result<string, WebFailed>> =>
         Result.gen(async function* () {
             const current = yield* Result.await(sessionId());
             const id = nextId++;
             const response = yield* Result.await(
-                post({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, current, 45_000),
+                post(
+                    { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
+                    current,
+                    45_000,
+                    signal,
+                ),
             );
             if (!response.ok) {
                 // An expired session answers 400/404: open a new one and try once more.
                 if (retry && (response.status === 400 || response.status === 404)) {
                     session = undefined;
-                    return await callTool(name, args, false);
+                    return await callTool(name, args, signal, false);
                 }
-                yield* failed(`MCP ${name} failed (HTTP ${response.status}): ${(await response.text()).slice(0, 300)}`);
+                const body = yield* Result.await(bodyOf(response));
+                yield* failed(`MCP ${name} failed (HTTP ${response.status}): ${body.slice(0, 300)}`);
             }
             const result = yield* Result.await(readRpcResponse(response, id));
             return toolText(result);
         });
 
     return {
-        search(rawQuery, requested = 5) {
+        search(rawQuery, requested = 5, signal) {
             const query = rawQuery.trim();
             if (!query) {
                 return Promise.resolve(Result.err(new InvalidWebInput({ message: "query must not be empty" })));
             }
-            const numResults = Math.min(10, Math.max(1, Number.isFinite(requested) ? Math.trunc(requested) : 5));
-            return callTool("web_search_exa", { query, numResults }).then(
+            const numResults = Math.min(10, Math.max(1, Math.trunc(requested)));
+            return callTool("web_search_exa", { query, numResults }, signal).then(
                 Result.map((text: string) => truncate(text || "(no results)")),
             );
         },
 
-        fetch(rawUrl) {
+        fetch(rawUrl, signal) {
             return Result.gen(async function* () {
                 const url = yield* httpUrl(rawUrl);
-                const text = yield* Result.await(callTool("web_fetch_exa", { urls: [url], maxCharacters: 20_000 }));
+                const text = yield* Result.await(
+                    callTool("web_fetch_exa", { urls: [url], maxCharacters: 20_000 }, signal),
+                );
                 return Result.ok(truncate(text || "(empty page)"));
             });
         },

@@ -19,9 +19,12 @@ export function answerText(entry: ModelEntry | undefined): string {
         .trim();
 }
 
-/** True when the run was stopped while the model was still writing: the text is cut off, not an answer. */
-export function wasAborted(entry: ModelEntry | undefined): boolean {
-    return (entry?.model ?? []).some((message) => message.role === "assistant" && message.stopReason === "aborted");
+/** True when the user stopped the model or its request failed while it was still writing: the text is cut off, not an answer. */
+export function wasCutOff(entry: ModelEntry | undefined): boolean {
+    return (entry?.model ?? []).some(
+        (message) =>
+            message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error"),
+    );
 }
 
 /** True when the entry also called a tool: its text is progress chatter, not an answer. */
