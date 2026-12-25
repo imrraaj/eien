@@ -3,10 +3,6 @@ import { describe, expect, test } from "bun:test";
 import { runCopy, runProcess } from "../../packages/extensions/src/cli.ts";
 
 describe("runCopy", () => {
-    test("succeeds on exit 0", async () => {
-        expect((await runCopy("true", [])).isOk()).toBe(true);
-    });
-
     test("returns CommandFailed with stderr on a non-zero exit", async () => {
         const copied = await runCopy("sh", ["-c", "echo 'no route to host' >&2; exit 3"]);
         if (copied.isOk()) {

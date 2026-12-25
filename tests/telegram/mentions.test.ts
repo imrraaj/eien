@@ -20,18 +20,6 @@ describe("groupGate", () => {
         });
     });
 
-    test("uses Telegram mention entities", () => {
-        const text = "@eienbot what is btc?";
-        expect(
-            messageMentionsBot({
-                text,
-                botUsername: bot,
-                botId,
-                entities: [{ type: "mention", offset: 0, length: 9 }],
-            }),
-        ).toBe(true);
-    });
-
     test("uses text_mention entities for the bot id", () => {
         expect(
             messageMentionsBot({

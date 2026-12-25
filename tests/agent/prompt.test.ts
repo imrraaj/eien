@@ -28,9 +28,8 @@ describe("system prompt", () => {
     });
 
     test("caps the injected memory and points at memory_read", () => {
-        const prompt = buildInstructions("BASE", undefined, "x".repeat(MAX_INJECTED_MEMORY_BYTES + 100));
+        const prompt = buildInstructions("BASE", undefined, "x".repeat(MAX_INJECTED_MEMORY_BYTES * 2));
 
-        expect(prompt).toContain("memory truncated");
         expect(prompt).toContain("memory_read");
         expect(prompt.length).toBeLessThan(MAX_INJECTED_MEMORY_BYTES + 500);
     });

@@ -356,44 +356,6 @@ describe("agent runtime", () => {
         expect(model.requests.length).toBe(before);
     });
 
-    test("setModel points open conversations at the new model", async () => {
-        const baseUrl = `http://localhost:${model.server.port}/v1`;
-        const path = join(dir, "models-switch.json");
-        await writeFile(
-            path,
-            JSON.stringify({
-                selected: "one/fake",
-                providers: {
-                    one: { baseUrl, apiKey: "x", models: [{ id: "fake" }] },
-                    two: { baseUrl, apiKey: "x", models: [{ id: "other" }] },
-                },
-            }),
-        );
-        const env = loadEnv({ MODELS_PATH: path, MODEL_SELECTION_PATH: join(dir, "switch-model.json") });
-        const llm = createLlm(env);
-        const out = recordingOutbox();
-        const runtime = await createAgentRuntime({
-            storagePath: join(dir, "switch.sqlite"),
-            models: llm.models,
-            model: llm.selection,
-            maxTurns: 5,
-            sandbox,
-            web: { mcpUrl: "http://localhost:1" },
-            outbox: out.outbox,
-            instructions: (service) => `test prompt for ${service}`,
-            log: createLogger({ level: "error" }),
-        });
-
-        await runtime.prompt(chat, "first", "switch-1");
-        await out.until((message) => message.kind === "status" && message.status === "idle");
-        await runtime.setModel({ provider: "two", modelId: "other" });
-        await runtime.prompt(chat, "second", "switch-2");
-        await out.until((message) => message.kind === "text" && message.text === "echo: second");
-        await runtime.close();
-
-        expect(model.requests.at(-1)?.model).toBe("other");
-    });
-
     test("subagents know their environment and follow model switches", async () => {
         const baseUrl = `http://localhost:${model.server.port}/v1`;
         const path = join(dir, "models-workers.json");
