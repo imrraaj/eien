@@ -67,9 +67,9 @@ deploy/               systemd setup and teardown, server runbook
 ## Checks
 
 ```bash
-bun run check    # tsc --noEmit + bun test
+bun run check    # typecheck, format check and tests, at the same time
 ```
 
-The suite includes pi-durable's storage conformance tests for SQLite under Bun
-and an end-to-end runtime test against a fake model server, covering restarts
-and duplicate requests.
+`bun run test` runs the test files in parallel. The suite includes an end-to-end
+runtime test against a fake model server, covering restarts and duplicate
+requests, on a real SQLite file.

@@ -8,6 +8,10 @@ import type { Sandbox } from "../../packages/sandbox/src/index.ts";
 
 const TEST_TIMEOUT_MS = 60_000;
 
+const BEATS = 100;
+/** Writes a line ten times a second, so a command that is still running shows. Ends by itself after ten seconds. */
+const beatInto = (file: string) => `for i in $(seq ${BEATS}); do echo $i >> ${file}; sleep 0.1; done`;
+
 /** What eien needs from any sandbox driver. Works in a directory of its own under the workspace root. */
 export function describeSandbox(name: string, open: () => Promise<Sandbox>): void {
     describe(`${name} sandbox`, () => {
@@ -62,24 +66,35 @@ export function describeSandbox(name: string, open: () => Promise<Sandbox>): voi
             expect(run.output.endsWith("LAST\n")).toBe(true);
         });
 
+        const beats = async (file: string) => (await sandbox.exec(`cat ${file} 2>/dev/null | wc -l`)).output.trim();
+        /** Stopped early, and stopped for real: not run to its end, and not still running. */
+        const expectStopped = async (file: string) => {
+            const before = await beats(file);
+            expect(Number(before)).toBeLessThan(BEATS);
+            await Bun.sleep(500);
+            expect(await beats(file)).toBe(before);
+        };
+
         check("ends a command when its time is up", async () => {
-            const file = shellQuote(`${work}/after-timeout`);
-            const startedAt = Date.now();
-            const run = await sandbox.exec(`echo begun; sleep 4; touch ${file}`, { timeoutMs: 1000 });
+            const file = shellQuote(`${work}/timeout-beats`);
+            const run = await sandbox.exec(beatInto(file), { timeoutMs: 1000 });
             expect(run.timedOut).toBe(true);
             expect(run.exitCode).not.toBe(0);
-            await Bun.sleep(Math.max(0, startedAt + 5000 - Date.now()));
-            expect((await sandbox.exec(`test -e ${file}`)).exitCode).toBe(1);
+            await expectStopped(file);
         });
 
         check("kills the command itself when aborted", async () => {
-            const file = shellQuote(`${work}/after-abort`);
-            const startedAt = Date.now();
-            const run = await sandbox.exec(`sleep 4; touch ${file}`, { signal: AbortSignal.timeout(1000) });
+            const file = shellQuote(`${work}/abort-beats`);
+            const abort = new AbortController();
+            const running = sandbox.exec(beatInto(file), { signal: abort.signal });
+            while ((await beats(file)) === "0") {
+                await Bun.sleep(20);
+            }
+            abort.abort();
+            const run = await running;
             expect(run.exitCode).not.toBe(0);
             expect(run.timedOut).toBe(false);
-            await Bun.sleep(Math.max(0, startedAt + 5000 - Date.now()));
-            expect((await sandbox.exec(`test -e ${file}`)).exitCode).toBe(1);
+            await expectStopped(file);
         });
 
         const meet = (mine: string, other: string) =>

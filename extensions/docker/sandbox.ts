@@ -76,7 +76,7 @@ export function dockerStopExecArgs(name: string, id: string): Array<string> {
     const script = `for attempt in 1 2 3 4 5 6; do
     found=
     for process in /proc/[0-9]*; do
-        [ "$(cat "$process/comm" 2>/dev/null)" = timeout ] || continue
+        { read -r name <"$process/comm"; } 2>/dev/null && [ "$name" = timeout ] || continue
         tr '\\0' '\\n' 2>/dev/null <"$process/environ" | grep -qxF '${EXEC_ID}=${id}' || continue
         kill -TERM "\${process#/proc/}" && found=1
     done

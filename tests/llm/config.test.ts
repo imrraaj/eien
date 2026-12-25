@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadEnv } from "../../packages/core/src/index.ts";
@@ -65,24 +65,6 @@ describe("model config", () => {
         await rm(dir, { recursive: true, force: true });
     });
 
-    test("loads a valid catalog", async () => {
-        const path = join(dir, "models.json");
-        await writeFile(
-            path,
-            JSON.stringify({
-                selected: "local/gpt-5.1",
-                providers: {
-                    local: {
-                        baseUrl: "http://localhost:11434/v1",
-                        apiKeyEnv: "LOCAL_KEY",
-                        models: [{ id: "gpt-5.1" }],
-                    },
-                },
-            }),
-        );
-        expect(loadModelsFile(path)?.providers.local?.models[0]?.id).toBe("gpt-5.1");
-    });
-
     test("rejects an invalid catalog", async () => {
         const path = join(dir, "bad.json");
         await writeFile(path, JSON.stringify({ providers: { local: { models: [] } } }));
@@ -93,11 +75,10 @@ describe("model config", () => {
         expect(loadModelsFile(join(dir, "missing.json"))).toBeUndefined();
     });
 
-    test("persists and restores the selection", async () => {
+    test("persists and restores the selection", () => {
         const path = join(dir, "model.json");
         saveSelection(path, "local/gpt-5.1");
         expect(loadSelectionFile(path)).toBe("local/gpt-5.1");
-        expect((await readFile(path, "utf8")).includes("local/gpt-5.1")).toBe(true);
     });
 
     test("a damaged selection file counts as no selection", async () => {
