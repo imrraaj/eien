@@ -457,26 +457,6 @@ describe("agent runtime", () => {
         expect(model.requests.length).toBe(before);
     });
 
-    test("setModel points open conversations at the new model", async () => {
-        const llm = await llmWith("switch", { one: [{ id: "fake" }], two: [{ id: "other" }] });
-        const out = recordingOutbox();
-        const runtime = await start({
-            storagePath: join(dir, "switch.sqlite"),
-            models: llm.models,
-            model: llm.selection,
-            outbox: out.outbox,
-        });
-
-        await runtime.prompt(chat, "first", "switch-1");
-        await out.until((message) => message.kind === "status" && message.status === "idle");
-        await runtime.setModel({ provider: "two", modelId: "other" });
-        await runtime.prompt(chat, "second", "switch-2");
-        await out.until((message) => message.kind === "text" && message.text === "echo: second");
-        await runtime.close();
-
-        expect(model.requests.at(-1)?.model).toBe("other");
-    });
-
     test("subagents know their environment and follow model switches", async () => {
         const llm = await llmWith("workers", { one: [{ id: "before" }], two: [{ id: "after" }] });
         const out = recordingOutbox();

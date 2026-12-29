@@ -9,8 +9,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "check": "bun run typecheck && bun run format:check && bun test",
-    "test": "bun test",
+    "check": "bun run --parallel typecheck format:check test",
+    "test": "bun test --parallel",
     "bot": "bun --no-env-file --env-file=.env packages/gateway/src/index.ts",
     "bot:docker": "EXTENSIONS=./extensions/docker SANDBOX_DRIVER=docker bun --no-env-file --env-file=.env --env-file=.env.docker packages/gateway/src/index.ts",
     "bot:sbx": "EXTENSIONS=./extensions/sbx SANDBOX_DRIVER=sbx bun --no-env-file --env-file=.env --env-file=.env.sbx packages/gateway/src/index.ts",
