@@ -14,7 +14,9 @@ import { Result } from "better-result";
 import { Api, Bot, InputFile } from "grammy";
 import type { Context } from "grammy";
 import type { Message } from "grammy/types";
-import { downloadAttachment, messageText } from "./attachments.ts";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+import { downloadAttachment, messageText, timeoutSignal } from "./attachments.ts";
 import { authorFrom, senderOf } from "./author.ts";
 import { Drafts } from "./drafts.ts";
 import { plainText, toRichMessages } from "./markdown.ts";
@@ -36,12 +38,15 @@ const MAX_CAPTION_CHARS = 1024;
 const SLOW_RUN_MS = 60_000;
 /** Telegram does not notify for edits. After this long the user has likely looked away, so the answer is a new message. */
 const NOTIFY_AFTER_MS = 15_000;
-/** How long an album must be quiet before it counts as complete. */
-const ALBUM_WAIT_MS = 1000;
 /** Telegram apps cut a longer text into several messages, usually at a line break before the 4096 limit. */
 const SPLIT_TEXT_CHARS = 3000;
-/** How long to wait for the rest of a text that was cut. */
-const SPLIT_WAIT_MS = 1000;
+/** How long to wait for the rest of a text that was cut, or of an album. */
+const PART_WAIT_MS = 1000;
+/** Updates are handled one at a time, so a call that hangs would hold up every chat. */
+const CALL_TIMEOUT_MS = 30_000;
+/** For one attempt to deliver a message, and to deliver a file of up to 50 MB. */
+const DELIVERY_TIMEOUT_SECONDS = 30;
+const UPLOAD_TIMEOUT_SECONDS = 300;
 const TYPING_REFRESH_MS = 4500;
 /** How often an answer being written is updated. Telegram allows about one message per second in a chat. */
 const DRAFT_INTERVAL_MS = 1000;
@@ -56,9 +61,10 @@ const SLOW_TEXT = "Still on it. I'll post the result here when it's done.";
 const QUEUED_TEXT = "Queued. I'll answer this when the current reply is done.";
 const THINKING_TEXT = "Thinking…";
 const STEERED_TEXT = "Folded into the current reply.";
+const UNSENT_TEXT = "The answer is ready, but I could not send it here.";
 
 /** Service messages the agent did not write and knows nothing about. */
-const NOTICES: ReadonlySet<string> = new Set([SLOW_TEXT, QUEUED_TEXT, THINKING_TEXT, STEERED_TEXT]);
+const NOTICES: ReadonlySet<string> = new Set([SLOW_TEXT, QUEUED_TEXT, THINKING_TEXT, STEERED_TEXT, UNSENT_TEXT]);
 
 const PROMPT_HINT = [
     "You are chatting on Telegram. Your Markdown is rendered natively, so use it: headings, numbered and bulleted lists, task lists, tables, quotes, code blocks, links, bold, and italics all work. Images and HTML do not. Most people read on a phone: keep paragraphs short, and tables to two or three narrow columns with a few words per cell.",
@@ -76,8 +82,6 @@ export interface TelegramOptions {
     allowedUsers: ReadonlySet<string>;
     /** Commands offered when the user types "/". */
     commands?: ReadonlyArray<{ name: string; description: string }>;
-    /** Free-text names that address the bot in groups. Defaults to "eien" and "eienbot". */
-    botNames?: ReadonlyArray<string>;
     /** Polling stopped for good after a successful start: the token was revoked or another instance took over. */
     onFatal?: (error: unknown) => void;
     /** Bot API server; defaults to Telegram's own. */
@@ -113,7 +117,35 @@ const groupAuthor = (ctx: Context): Author | undefined =>
 const isShared = (chat: string) => chat.startsWith("-");
 
 /** Long texts are joined per chat and sender. */
-const splitKey = (ctx: Context) => `${ctx.chat?.id}:${ctx.from?.id}`;
+const senderKey = (ctx: Context) => `${ctx.chat?.id}:${ctx.from?.id}`;
+
+const albumKey = (ctx: Context) => `${ctx.chat?.id}:${ctx.message?.media_group_id}`;
+
+/** The message this one replies to. In a forum topic, others "reply" to the message that opened the topic. */
+function repliedTo(ctx: Context): Message | undefined {
+    const { message } = ctx;
+    const replied = message?.reply_to_message;
+    const opensTopic =
+        replied?.forum_topic_created !== undefined ||
+        (message?.is_topic_message && replied?.message_id === message.message_thread_id);
+    return opensTopic ? undefined : replied;
+}
+
+/** Group messages count only when they mention, name, or reply to the bot; returns the text addressed to it. */
+function addressedText(ctx: Context, text: string, entities: GroupGateInput["entities"]): string | undefined {
+    const gate = groupGate({
+        isGroup: ctx.chat?.type !== "private",
+        text,
+        botUsername: ctx.me.username,
+        botId: ctx.me.id,
+        entities,
+        replyToBot: repliedTo(ctx)?.from?.id === ctx.me.id,
+    });
+    return gate.respond ? gate.text.trim() : undefined;
+}
+
+const replyingTo = (messageId: number | undefined) =>
+    messageId === undefined ? {} : { reply_parameters: { message_id: messageId, allow_sending_without_reply: true } };
 
 async function sendMarkdown(api: Api, chat: string, text: string, replyTo: number | undefined): Promise<void> {
     await sendRich(api, chat, toRichMessages(text), replyTo);
@@ -127,8 +159,7 @@ async function sendRich(
 ): Promise<void> {
     let quote = replyTo;
     for (const blocks of messages) {
-        const reply =
-            quote === undefined ? {} : { reply_parameters: { message_id: quote, allow_sending_without_reply: true } };
+        const reply = replyingTo(quote);
         quote = undefined;
         try {
             await api.sendRichMessage(chat, { blocks }, reply);
@@ -145,17 +176,22 @@ async function sendRich(
 }
 
 export function createTelegramService(options: TelegramOptions): TelegramService {
-    const { token, allowedUsers, botNames, log, apiRoot = "https://api.telegram.org" } = options;
+    const { token, allowedUsers, log, apiRoot = "https://api.telegram.org" } = options;
     const notifyAfterMs = options.notifyAfterMs ?? NOTIFY_AFTER_MS;
     const bot = new Bot(token, { client: { apiRoot } });
+    // Polling and downloads bring their own signal.
+    bot.api.config.use((call, method, payload, signal) =>
+        call(method, payload, signal ?? timeoutSignal(CALL_TIMEOUT_MS)),
+    );
     /** For what must arrive. Hints such as typing use `bot.api`, which does not retry. */
-    const delivery = new Api(token, { apiRoot });
+    const delivery = new Api(token, { apiRoot, timeoutSeconds: DELIVERY_TIMEOUT_SECONDS });
     delivery.config.use(retryTransient(options.retryDelayMs));
+    const uploads = new Api(token, { apiRoot, timeoutSeconds: UPLOAD_TIMEOUT_SECONDS });
+    uploads.config.use(retryTransient(options.retryDelayMs));
     /** Where the Bot API serves this bot's files; contains the token. */
     const fileRoot = `${apiRoot}/file/bot${token}`;
     /** The message behind each recent request, quoted by its answer. */
     const sources = new Map<string, number>();
-    /** "Thinking…" placeholders waiting to be edited into an answer. */
     const thinking = new Placeholders();
     const draftApi = new Api(token, { apiRoot, timeoutSeconds: DRAFT_TIMEOUT_SECONDS });
     /** Answers being written, shown live in private chats; Telegram has no drafts elsewhere. */
@@ -170,16 +206,15 @@ export function createTelegramService(options: TelegramOptions): TelegramService
             }
             await draftApi.sendRichMessageDraft(Number(chat), id, { blocks });
             // The draft takes the place of "Thinking…".
-            const placeholder = request === undefined ? undefined : thinking.take(chat, request);
-            if (placeholder !== undefined) {
-                await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            }
+            await dropThinking(chat, request);
         },
     });
     /** Typing loops and slow-run notices for chats with work in flight. */
     const working = new Map<string, () => void>();
     let sink: InboundSink | undefined;
     let polling: Promise<void> | undefined;
+    /** The update being handled; they come one at a time. */
+    let handling: Promise<void> | undefined;
 
     const sourceOf = (request: string | undefined) => (request === undefined ? undefined : sources.get(request));
 
@@ -194,31 +229,23 @@ export function createTelegramService(options: TelegramOptions): TelegramService
 
     /** Post the immediate "Thinking…" reply the answer will later replace. */
     async function postThinking(chat: string, request: string, replyTo: number | undefined): Promise<void> {
-        const reply =
-            replyTo === undefined
-                ? {}
-                : { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } };
         try {
-            const sent = await bot.api.sendMessage(chat, THINKING_TEXT, reply);
+            const sent = await bot.api.sendMessage(chat, THINKING_TEXT, replyingTo(replyTo));
             thinking.add(chat, request, sent.message_id);
         } catch (error) {
             log.warn("could not post thinking placeholder", { chat, error });
         }
     }
 
-    /** Drop placeholders a run never answered, but give a late watcher time to claim them first. */
-    function scheduleThinkingCleanup(chat: string): void {
-        const unanswered = thinking.admitted(chat);
-        if (unanswered.length === 0) {
-            return;
+    const deleteMessage = (chat: string, messageId: number) =>
+        bot.api.deleteMessage(chat, messageId).catch(() => undefined);
+
+    /** Delete the placeholder of a request that needs it no longer, if it has one. */
+    async function dropThinking(chat: string, request: string | undefined): Promise<void> {
+        const placeholder = request === undefined ? undefined : thinking.take(chat, request);
+        if (placeholder !== undefined) {
+            await deleteMessage(chat, placeholder);
         }
-        setTimeout(() => {
-            for (const id of unanswered) {
-                if (thinking.drop(chat, id)) {
-                    void bot.api.deleteMessage(chat, id).catch(() => undefined);
-                }
-            }
-        }, 15_000);
     }
 
     /** Edit a placeholder to the given content. Returns false when Telegram refuses. */
@@ -246,7 +273,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         if (declinesReply(text)) {
             // The run declined to answer: drop its placeholder instead of sending it.
             if (placeholder !== undefined) {
-                await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+                await deleteMessage(chat, placeholder);
             }
             return;
         }
@@ -255,9 +282,14 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         }
 
         if (waited >= notifyAfterMs) {
-            // Send first: if that fails, the placeholder is still there to show something was asked.
-            await sendMarkdown(delivery, chat, text, sourceOf(request));
-            await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+            // Send first: if that fails, the placeholder is still there to say so.
+            try {
+                await sendMarkdown(delivery, chat, text, sourceOf(request));
+            } catch (error) {
+                await editThinking(chat, placeholder, UNSENT_TEXT);
+                throw error;
+            }
+            await deleteMessage(chat, placeholder);
             return;
         }
 
@@ -267,7 +299,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         }
 
         // Nothing to say, or Telegram refused the edit: a new message falls back to plain text by itself.
-        await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+        await deleteMessage(chat, placeholder);
         await sendMarkdown(delivery, chat, text, sourceOf(request));
     }
 
@@ -299,7 +331,7 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         const blocks: Array<string> = [];
         const attachments: Array<Attachment> = [];
 
-        const replied = ctx.message?.reply_to_message;
+        const replied = repliedTo(ctx);
         // The part of it the user selected, if they did.
         const selected = ctx.message?.quote?.is_manual ? ctx.message.quote.text : undefined;
         if (replied?.from?.id === ctx.me.id) {
@@ -333,7 +365,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         let instruction = text;
         for (const link of messageLinks(text).slice(0, MAX_LINKS)) {
             instruction = withoutPhrase(instruction, link.raw);
-            const read = await readLinkedMessage(bot.api, link, chat, fileRoot, ctx.message?.message_thread_id);
+            // Outside topics Telegram refuses the thread id that replies carry.
+            const topic = ctx.message?.is_topic_message ? ctx.message.message_thread_id : undefined;
+            const read = await readLinkedMessage(bot.api, link, chat, fileRoot, topic);
             if (read.isErr()) {
                 blocks.push(`[linked message ${link.raw} could not be read: ${read.error.message}]`);
                 continue;
@@ -344,7 +378,6 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 quoteBlock({
                     kind: "link",
                     author: linked.author,
-                    source: linked.source,
                     link: link.raw,
                     text: linked.text,
                     attachmentCount: linked.attachments.length,
@@ -356,41 +389,51 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     }
 
     async function emit(ctx: Context, event: InboundEvent): Promise<void> {
-        const chat = event.from.chat;
+        const { chat } = event.from;
         if (ctx.message) {
             rememberSource(event.id, ctx.message.message_id);
         }
-        // Show the placeholder before reading quoted or linked messages: that can take a moment.
+        let outbound = event;
         if (event.kind === "message") {
+            // Show the placeholder before reading quoted or linked messages: that can take a moment.
             await postThinking(chat, event.id, ctx.message?.message_id);
-        }
-        // A reply to a bot message is the user's signal to fold this into the run in flight.
-        let quoted: InboundContext | undefined;
-        if (event.kind === "message") {
+            let quoted: InboundContext | undefined;
             try {
                 quoted = await withContext(ctx, event.text);
             } catch (error) {
                 // A broken read must not drop the instruction.
                 log.warn("could not read the quoted message", { chat, error });
             }
+            // A reply to a bot message is the user's signal to fold this into the run in flight.
+            outbound = composeInbound(event, quoted, repliedTo(ctx)?.from?.id === ctx.me.id);
         }
-        const outbound: InboundEvent =
-            event.kind === "message"
-                ? composeInbound(event, quoted, ctx.message?.reply_to_message?.from?.id === ctx.me.id)
-                : event;
         try {
             await sink?.(outbound);
         } catch (error) {
             log.error("inbound event failed", { from: outbound.from, error });
-            const text = `Something broke: ${errorText(error).slice(0, 500)}`;
-            const placeholder = thinking.take(chat, event.id);
-            if (placeholder === undefined) {
-                await ctx.reply(text).catch(() => undefined);
-            } else if (!(await editThinking(chat, placeholder, text))) {
-                await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-            }
+            // Not awaited: it may be repeated for minutes, and other chats are waiting.
+            void reportFailure(ctx, event, `Something broke: ${errorText(error).slice(0, 500)}`);
         }
     }
+
+    async function reportFailure(ctx: Context, event: InboundEvent, text: string): Promise<void> {
+        const { chat } = event.from;
+        const placeholder = thinking.take(chat, event.id);
+        if (placeholder === undefined) {
+            await ctx.reply(text).catch(() => undefined);
+        } else if (!(await editThinking(chat, placeholder, text))) {
+            await deleteMessage(chat, placeholder);
+        }
+    }
+
+    bot.use(async (_ctx, next) => {
+        handling = next();
+        try {
+            await handling;
+        } finally {
+            handling = undefined;
+        }
+    });
 
     bot.use(async (ctx, next) => {
         const user = ctx.from?.id;
@@ -401,29 +444,29 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         await next();
     });
 
-    /** Group messages count only when they mention, name, or reply to the bot; returns the text addressed to it. */
-    function addressedText(ctx: Context, text: string, entities: GroupGateInput["entities"]): string | undefined {
-        const gate = groupGate({
-            isGroup: ctx.chat?.type !== "private",
-            text,
-            botUsername: ctx.me.username,
-            botId: ctx.me.id,
-            entities,
-            replyToBot: ctx.message?.reply_to_message?.from?.id === ctx.me.id,
-            botNames,
-        });
-        return gate.respond ? gate.text.trim() : undefined;
+    /** Call `done` when no further part came for a while, unless cancelled. */
+    function whenComplete(done: () => void): () => void {
+        const check = () => {
+            if (handling) {
+                // The next part may be waiting behind this update.
+                timer = setTimeout(check, PART_WAIT_MS);
+            } else {
+                done();
+            }
+        };
+        let timer = setTimeout(check, PART_WAIT_MS);
+        return () => clearTimeout(timer);
     }
 
     /** Texts that look cut off, waiting for their next part; keyed by chat and sender. */
-    const splits = new Map<string, { ctx: Context; parts: Array<string>; timer: ReturnType<typeof setTimeout> }>();
+    const splits = new Map<string, { ctx: Context; parts: Array<string>; cancel: () => void }>();
 
     async function finishSplit(key: string): Promise<void> {
         const split = splits.get(key);
         if (!split) {
             return;
         }
-        clearTimeout(split.timer);
+        split.cancel();
         splits.delete(key);
         const { ctx, parts } = split;
         const id = `telegram:${ctx.update.update_id}`;
@@ -432,31 +475,36 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     }
 
     function awaitRest(ctx: Context, parts: Array<string>): void {
-        const key = splitKey(ctx);
-        const timer = setTimeout(
+        const key = senderKey(ctx);
+        const cancel = whenComplete(
             () =>
                 void finishSplit(key).catch((error: unknown) => log.error("could not receive a long text", { error })),
-            SPLIT_WAIT_MS,
         );
-        splits.set(key, { ctx: splits.get(key)?.ctx ?? ctx, parts, timer });
+        splits.set(key, { ctx: splits.get(key)?.ctx ?? ctx, parts, cancel });
     }
 
     bot.on("message", async (ctx, next) => {
-        const split = splits.get(splitKey(ctx));
+        // Files sent before this message come first.
+        for (const [key, { sender }] of albums) {
+            if (sender === senderKey(ctx) && key !== albumKey(ctx)) {
+                await finishAlbum(key);
+            }
+        }
+        const split = splits.get(senderKey(ctx));
         if (!split) {
             return next();
         }
-        const { text, forward_origin, reply_to_message } = ctx.message;
-        const continues = text !== undefined && !text.startsWith("/") && !forward_origin && !reply_to_message;
+        const { text, forward_origin } = ctx.message;
+        const continues = text !== undefined && !text.startsWith("/") && !forward_origin && !repliedTo(ctx);
         if (!continues) {
             // Something else: the text was complete, and it came first.
-            await finishSplit(splitKey(ctx));
+            await finishSplit(senderKey(ctx));
             return next();
         }
-        clearTimeout(split.timer);
+        split.cancel();
         awaitRest(ctx, [...split.parts, text]);
         if (text.length < SPLIT_TEXT_CHARS) {
-            await finishSplit(splitKey(ctx));
+            await finishSplit(senderKey(ctx));
         }
     });
 
@@ -540,14 +588,14 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     }
 
     /** Albums still arriving: Telegram sends each file as its own message and never says which is last. */
-    const albums = new Map<string, { parts: Array<FileContext>; timer: ReturnType<typeof setTimeout> }>();
+    const albums = new Map<string, { sender: string; parts: Array<FileContext>; cancel: () => void }>();
 
     async function finishAlbum(key: string): Promise<void> {
         const album = albums.get(key);
         if (!album) {
             return;
         }
-        clearTimeout(album.timer);
+        album.cancel();
         albums.delete(key);
         await receiveFiles(album.parts).catch((error: unknown) => log.error("could not receive an album", { error }));
     }
@@ -555,47 +603,33 @@ export function createTelegramService(options: TelegramOptions): TelegramService
     bot.on(
         ["message:document", "message:photo", "message:video", "message:audio", "message:voice", "message:video_note"],
         async (ctx) => {
-            const group = ctx.message.media_group_id;
-            if (group === undefined) {
+            if (ctx.message.media_group_id === undefined) {
                 return receiveFiles([ctx]);
             }
-            const key = `${ctx.chat.id}:${group}`;
+            const key = albumKey(ctx);
             const album = albums.get(key);
-            clearTimeout(album?.timer);
+            album?.cancel();
             albums.set(key, {
+                sender: senderKey(ctx),
                 parts: [...(album?.parts ?? []), ctx],
-                timer: setTimeout(() => void finishAlbum(key), ALBUM_WAIT_MS),
+                cancel: whenComplete(() => void finishAlbum(key)),
             });
         },
     );
 
     bot.on("callback_query:data", async (ctx) => {
-        const chat = ctx.chat?.id;
-        if (chat === undefined) {
-            return;
-        }
-        const chatId = String(chat);
         // Stop the button's spinner before doing any work.
         await ctx.answerCallbackQuery().catch(() => undefined);
 
-        const event = {
+        await emit(ctx, {
             kind: "callback",
-            from: { service: "telegram", chat: chatId },
+            from: addressOf(ctx),
             id: `telegram:callback:${ctx.update.update_id}`,
             data: ctx.callbackQuery.data,
-        } as const;
-        try {
-            await sink?.(event);
-        } catch (error) {
-            log.error("callback failed", { from: event.from, error });
-            await ctx.reply(`Something broke: ${errorText(error).slice(0, 500)}`).catch(() => undefined);
-        }
+        });
 
         // A picker is one-shot: drop its buttons so the same choice cannot be replayed.
-        const messageId = ctx.callbackQuery.message?.message_id;
-        if (messageId !== undefined) {
-            await bot.api.editMessageReplyMarkup(chatId, messageId).catch(() => undefined);
-        }
+        await ctx.editMessageReplyMarkup().catch(() => undefined);
     });
 
     /** Send one message through the Bot API; throws whatever grammY throws. */
@@ -617,12 +651,9 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                         callback_data: choice.data.slice(0, 64),
                     },
                 ]);
-                const replyTo = sourceOf(message.request);
                 await delivery.sendMessage(chat, message.text, {
                     reply_markup: { inline_keyboard: keyboard },
-                    ...(replyTo === undefined
-                        ? null
-                        : { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }),
+                    ...replyingTo(sourceOf(message.request)),
                 });
                 return;
             }
@@ -630,12 +661,11 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 const { caption } = message;
                 const fits = caption === undefined || caption.length <= MAX_CAPTION_CHARS;
                 // The answer still to come belongs below the file, not in a placeholder above it.
-                const placeholder = message.request && thinking.take(chat, message.request);
-                if (placeholder) {
-                    await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-                }
+                await dropThinking(chat, message.request);
+                // A file that cannot be read would count as a passing network error.
+                await access(message.localPath, constants.R_OK);
                 // By path, not as a stream: a retry has to read the file again.
-                await delivery.sendDocument(chat, new InputFile(message.localPath, message.name), {
+                await uploads.sendDocument(chat, new InputFile(message.localPath, message.name), {
                     caption: fits ? caption : undefined,
                 });
                 if (caption !== undefined && !fits) {
@@ -647,18 +677,16 @@ export function createTelegramService(options: TelegramOptions): TelegramService
                 if (message.status === "idle") {
                     await drafts.end(chat);
                     stopWorking(chat);
-                    scheduleThinkingCleanup(chat);
+                    // A run may end without an answer to them.
+                    await Promise.all(thinking.takeAdmitted(chat).map((id) => deleteMessage(chat, id)));
                 } else if (message.status === "stopped") {
-                    const placeholder = message.request && thinking.take(chat, message.request);
-                    if (placeholder) {
-                        await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
-                    }
+                    await dropThinking(chat, message.request);
                 } else if (message.status === "steered") {
                     // This input joined the run in flight; its own placeholder gets no answer.
                     const placeholder = message.request && thinking.take(chat, message.request);
                     if (placeholder) {
                         if (!(await editThinking(chat, placeholder, STEERED_TEXT))) {
-                            await bot.api.deleteMessage(chat, placeholder).catch(() => undefined);
+                            await deleteMessage(chat, placeholder);
                         }
                     }
                 } else {
@@ -724,14 +752,21 @@ export function createTelegramService(options: TelegramOptions): TelegramService
         },
 
         async stop() {
+            // Stopping confirms the last update to Telegram, so it must have been handled.
+            while (handling) {
+                await handling.catch(() => undefined);
+            }
+            await bot.stop().catch((error: unknown) => log.warn("could not confirm the last update", { error }));
+            await polling?.catch(() => undefined);
+            // Nothing arrives any more: take in what was still waiting for its rest.
             await Promise.all([...splits.keys()].map(finishSplit));
             await Promise.all([...albums.keys()].map(finishAlbum));
             for (const chat of working.keys()) {
                 stopWorking(chat);
             }
             await drafts.endAll();
-            await bot.stop();
-            await polling?.catch(() => undefined);
+            // The next process does not know these; it sends the answers as new messages.
+            await Promise.all(thinking.takeAll().map(([chat, id]) => deleteMessage(chat, id)));
         },
 
         async send(chat: string, message: OutboundMessage) {

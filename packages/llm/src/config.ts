@@ -1,39 +1,9 @@
-import { errorText, isNotFound } from "@eien/core";
+import { errorText, httpUrl, isNotFound } from "@eien/core";
 import type { Env } from "@eien/core";
 import { Result } from "better-result";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-
-/** One model the operator lists under a provider. */
-export interface ModelConfig {
-    id: string;
-    name?: string;
-    contextWindow?: number;
-    maxTokens?: number;
-    reasoning?: boolean;
-    /** What the model accepts; text only when absent. */
-    input?: Array<"text" | "image">;
-}
-
-/** One OpenAI-compatible endpoint and the models it serves. */
-export interface ProviderConfig {
-    name?: string;
-    baseUrl: string;
-    /** Literal key; keep this file private. Prefer `apiKeyEnv` to keep secrets in `.env`. */
-    apiKey?: string;
-    /** Environment variable read when `apiKey` is absent. */
-    apiKeyEnv?: string;
-    headers?: Record<string, string>;
-    models: Array<ModelConfig>;
-}
-
-/** `models.json`: the provider catalog and the startup selection. */
-export interface ModelsFile {
-    /** `provider/model-id`, used until `/setmodel` (or the selection file) overrides it. */
-    selected?: string;
-    providers: Record<string, ProviderConfig>;
-}
 
 /** A fully qualified model reference. */
 export interface ModelSelection {
@@ -43,35 +13,45 @@ export interface ModelSelection {
     ref: string;
 }
 
-export interface ModelCatalogEntry extends ModelSelection {
-    name: string;
-}
-
+/** One model the operator lists under a provider. */
 const modelSchema = z.object({
     id: z.string().trim().min(1),
     name: z.string().trim().min(1).optional(),
     contextWindow: z.number().int().positive().optional(),
     maxTokens: z.number().int().positive().optional(),
     reasoning: z.boolean().optional(),
+    /** What the model accepts; text only when absent. */
     input: z
         .array(z.enum(["text", "image"]))
         .min(1)
         .optional(),
 });
 
+/** One OpenAI-compatible endpoint and the models it serves. */
 const providerSchema = z.object({
     name: z.string().trim().min(1).optional(),
-    baseUrl: z.string().trim().url(),
+    baseUrl: z.string().trim().pipe(httpUrl),
+    /** Literal key; keep this file private. Prefer `apiKeyEnv` to keep secrets in `.env`. */
     apiKey: z.string().min(1).optional(),
+    /** Environment variable read when `apiKey` is absent. */
     apiKeyEnv: z.string().trim().min(1).optional(),
     headers: z.record(z.string(), z.string()).optional(),
-    models: z.array(modelSchema).min(1),
+    models: z
+        .array(modelSchema)
+        .min(1)
+        .refine((models) => new Set(models.map(({ id }) => id)).size === models.length, "lists a model id twice"),
 });
 
+/** `models.json`: the provider catalog and the startup selection. */
 const modelsFileSchema = z.object({
+    /** `provider/model-id`, used until `/setmodel` (or the selection file) overrides it. */
     selected: z.string().trim().min(1).optional(),
     providers: z.record(z.string().trim().min(1), providerSchema),
 });
+
+export type ModelConfig = z.infer<typeof modelSchema>;
+export type ProviderConfig = z.infer<typeof providerSchema>;
+export type ModelsFile = z.infer<typeof modelsFileSchema>;
 
 const selectionFileSchema = z.object({ selected: z.string().trim().min(1) });
 
@@ -128,16 +108,12 @@ export function loadSelectionFile(path: string): string | undefined {
     return parsed.success ? parsed.data.selected : undefined;
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
-    mkdirSync(dirname(path), { recursive: true });
-    const temp = `${path}.${process.pid}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temp, path);
-}
-
 /** Persist the active model without rewriting the provider catalog (and its keys). */
 export function saveSelection(path: string, ref: string): void {
-    writeJsonAtomic(path, { selected: ref });
+    mkdirSync(dirname(path), { recursive: true });
+    const temp = `${path}.${process.pid}.tmp`;
+    writeFileSync(temp, `${JSON.stringify({ selected: ref }, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temp, path);
 }
 
 export function refOf(provider: string, modelId: string): string {
@@ -149,30 +125,21 @@ export function refOf(provider: string, modelId: string): string {
  * `provider/model` ref, a bare model id, or a unique trailing segment (useful
  * for OpenRouter ids that already look like `vendor/model`).
  */
-export function resolveSelection(input: string, catalog: ReadonlyArray<ModelCatalogEntry>): ModelSelection | undefined {
+export function resolveSelection(input: string, catalog: ReadonlyArray<ModelSelection>): ModelSelection | undefined {
     const wanted = input.trim();
-    if (wanted === "") {
-        return undefined;
-    }
-
-    const matches = (test: (entry: ModelCatalogEntry) => boolean) => catalog.filter(test);
-    const pick = (found: Array<ModelCatalogEntry>) => {
-        const entry = found[0];
-        return entry ? { provider: entry.provider, modelId: entry.modelId, ref: entry.ref } : undefined;
-    };
     const lower = wanted.toLowerCase();
 
     for (const test of [
-        (entry: ModelCatalogEntry) => entry.ref === wanted,
-        (entry: ModelCatalogEntry) => entry.ref.toLowerCase() === lower,
-        (entry: ModelCatalogEntry) => entry.modelId === wanted,
-        (entry: ModelCatalogEntry) => entry.modelId.toLowerCase() === lower,
-        (entry: ModelCatalogEntry) => entry.ref.endsWith(`/${wanted}`),
-        (entry: ModelCatalogEntry) => entry.ref.toLowerCase().endsWith(`/${lower}`),
+        (entry: ModelSelection) => entry.ref === wanted,
+        (entry: ModelSelection) => entry.ref.toLowerCase() === lower,
+        (entry: ModelSelection) => entry.modelId === wanted,
+        (entry: ModelSelection) => entry.modelId.toLowerCase() === lower,
+        (entry: ModelSelection) => entry.ref.endsWith(`/${wanted}`),
+        (entry: ModelSelection) => entry.ref.toLowerCase().endsWith(`/${lower}`),
     ]) {
-        const found = matches(test);
+        const found = catalog.filter(test);
         if (found.length === 1) {
-            return pick(found);
+            return found[0];
         }
         if (found.length > 1) {
             // Ambiguous shorthand: only an exact ref (handled above) disambiguates.

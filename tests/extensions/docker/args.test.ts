@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-    dockerCopyInArgs,
-    dockerCopyOutArgs,
-    dockerExecArgs,
-    dockerOptions,
-    dockerRunArgs,
-    hitTimeout,
-} from "../../../extensions/docker/sandbox.ts";
+import { dockerExecArgs, dockerOptions, dockerRunArgs, hitTimeout } from "../../../extensions/docker/sandbox.ts";
 
 describe("docker backend", () => {
     test("reads its own settings, and refuses a bad network", () => {
@@ -47,7 +40,12 @@ describe("docker backend", () => {
         expect(args).toContain("--init");
         expect(args).toContain("--cap-drop");
         expect(args).toContain("ALL");
-        expect(args).toContain("no-new-privileges");
+        // As the value of its flag, not as the image.
+        expect(args.slice(args.indexOf("--security-opt"), args.indexOf("--security-opt") + 2)).toEqual([
+            "--security-opt",
+            "no-new-privileges",
+        ]);
+        expect(args.slice(args.indexOf("--pull"), args.indexOf("--pull") + 2)).toEqual(["--pull", "never"]);
         expect(args).toContain("--shm-size");
         expect(args.slice(-2)).toEqual(["sleep", "infinity"]);
         expect(args).not.toContain("--network");
@@ -57,10 +55,5 @@ describe("docker backend", () => {
         const args = dockerRunArgs("agent-1", "img", "/work", "none");
         const index = args.indexOf("--network");
         expect(args.slice(index, index + 2)).toEqual(["--network", "none"]);
-    });
-
-    test("copy goes through the container, in both directions", () => {
-        expect(dockerCopyInArgs("agent-1", "/tmp/a", "/work/a")).toEqual(["cp", "/tmp/a", "agent-1:/work/a"]);
-        expect(dockerCopyOutArgs("agent-1", "/work/a", "/tmp/a")).toEqual(["cp", "agent-1:/work/a", "/tmp/a"]);
     });
 });

@@ -19,7 +19,9 @@ bun run bot:docker                        # loads .env + .env.docker
 ```
 
 Network access is Docker's bridge by default (`SANDBOX_DOCKER_NETWORK=bridge`);
-set it to `none` to isolate the sandbox. There is no per-host allowlist like
+set it to `none` to isolate the sandbox. Network and image apply when the
+container is created: `RECREATE=1` changes them for an existing one, and the
+gateway warns while they differ. There is no per-host allowlist like
 `sbx policy`; use a firewall or the `sbx` backend if you need that. `/work` is
 inside the container, not a host mount: stopping or restarting the gateway
 keeps it, but `RECREATE=1` or `docker rm` loses it.

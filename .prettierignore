@@ -1,8 +1,2 @@
-node_modules/
-bun.lock
+# Editors may not read .gitignore.
 state/
-deploy/keys/
-deploy/compose.env
-dist/
-coverage/
-*.sqlite*

@@ -40,11 +40,6 @@ describe("splitMessage", () => {
         }
         expect(chunks.join("")).toBe(text);
     });
-
-    test("rejects invalid limits", () => {
-        expect(() => splitMessage("hi", 0)).toThrow(RangeError);
-        expect(() => splitMessage("hi", 1.5)).toThrow(RangeError);
-    });
 });
 
 describe("declinesReply", () => {

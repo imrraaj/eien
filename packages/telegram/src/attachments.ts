@@ -3,16 +3,19 @@ import { Result, TaggedError } from "better-result";
 import type { Api } from "grammy";
 import type { Message } from "grammy/types";
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { plainText } from "./markdown.ts";
 
 /** The attachment could not be fetched from Telegram. */
 export class DownloadFailed extends TaggedError("DownloadFailed")<{ message: string; cause?: unknown }> {}
 
-/** grammY types its signal after a polyfill; the native one works. */
-type ApiSignal = Parameters<Api["getFile"]>[1];
+type ApiSignal = NonNullable<Parameters<Api["getFile"]>[1]>;
+
+/** A signal for one Bot API call. grammY types it after a polyfill; the native one works. */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
+export const timeoutSignal = (ms: number) => AbortSignal.timeout(ms) as ApiSignal & AbortSignal;
 
 /** Bot API downloads stop at 20 MB. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -29,63 +32,42 @@ interface FileRef {
     mime: string;
 }
 
+/** Letters of any script stay; the rest could upset a shell or a path. */
+const clean = (part: string, limit: number) =>
+    Array.from(part.normalize("NFC").replaceAll(/[^\p{L}\p{M}\p{N}._-]+/gu, "_"))
+        .slice(0, limit)
+        .join("");
+
+/** The limits keep a name short enough for a file system in any script. */
 function safeName(raw: string, fallback: string): string {
-    const cleaned = raw
-        .replaceAll(/[^A-Za-z0-9._-]+/g, "_")
-        .replace(/^[._]+/, "")
-        .slice(0, 120);
-    return cleaned || fallback;
+    const extension = extname(raw);
+    const stem = clean(raw.slice(0, raw.length - extension.length), 40).replace(/^[._]+/, "");
+    return stem ? stem + clean(extension, 12) : fallback;
 }
 
+/** What a file of each kind is called and is, unless Telegram says otherwise. */
+const MEDIA = [
+    ["document", "", "application/octet-stream"],
+    ["photo", ".jpg", "image/jpeg"],
+    ["video", ".mp4", "video/mp4"],
+    ["audio", ".mp3", "audio/mpeg"],
+    ["voice", ".ogg", "audio/ogg"],
+    ["video_note", ".mp4", "video/mp4"],
+] as const;
+
 function fileRef(message: Message): FileRef | undefined {
-    if (message.document) {
-        const { file_id, file_size, file_name, file_unique_id, mime_type } = message.document;
-        return {
-            fileId: file_id,
-            size: file_size,
-            name: safeName(file_name ?? `document-${file_unique_id}`, "document"),
-            mime: mime_type ?? "application/octet-stream",
-        };
-    }
-    const photo = message.photo?.at(-1);
-    if (photo) {
-        return {
-            fileId: photo.file_id,
-            size: photo.file_size,
-            name: `photo-${photo.file_unique_id}.jpg`,
-            mime: "image/jpeg",
-        };
-    }
-    if (message.video) {
-        const { file_id, file_size, file_name, file_unique_id, mime_type } = message.video;
-        return {
-            fileId: file_id,
-            size: file_size,
-            name: safeName(file_name ?? `video-${file_unique_id}.mp4`, "video.mp4"),
-            mime: mime_type ?? "video/mp4",
-        };
-    }
-    if (message.audio) {
-        const { file_id, file_size, file_name, file_unique_id, mime_type } = message.audio;
-        return {
-            fileId: file_id,
-            size: file_size,
-            name: safeName(file_name ?? `audio-${file_unique_id}.mp3`, "audio.mp3"),
-            mime: mime_type ?? "audio/mpeg",
-        };
-    }
-    if (message.voice) {
-        const { file_id, file_size, file_unique_id, mime_type } = message.voice;
-        return {
-            fileId: file_id,
-            size: file_size,
-            name: `voice-${file_unique_id}.ogg`,
-            mime: mime_type ?? "audio/ogg",
-        };
-    }
-    if (message.video_note) {
-        const { file_id, file_size, file_unique_id } = message.video_note;
-        return { fileId: file_id, size: file_size, name: `video-note-${file_unique_id}.mp4`, mime: "video/mp4" };
+    for (const [kind, extension, mime] of MEDIA) {
+        // A photo comes in several sizes, the largest last.
+        const file = kind === "photo" ? message.photo?.at(-1) : message[kind];
+        if (file) {
+            const fallback = `${kind.replace("_", "-")}-${file.file_unique_id}${extension}`;
+            return {
+                fileId: file.file_id,
+                size: file.file_size,
+                name: safeName(("file_name" in file && file.file_name) || fallback, fallback),
+                mime: ("mime_type" in file && file.mime_type) || mime,
+            };
+        }
     }
     return undefined;
 }
@@ -111,12 +93,10 @@ export function downloadAttachment(
             yield* new DownloadFailed({ message: "Telegram only lets bots download files up to 20 MB" });
         }
 
-        const signal = AbortSignal.timeout(timeoutMs);
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see ApiSignal
-        const apiSignal = signal as ApiSignal;
+        const signal = timeoutSignal(timeoutMs);
         const file = yield* Result.await(
             Result.tryPromise({
-                try: () => api.getFile(ref.fileId, apiSignal),
+                try: () => api.getFile(ref.fileId, signal),
                 catch: fail("Telegram refused the file"),
             }),
         );
@@ -139,7 +119,13 @@ export function downloadAttachment(
             Result.tryPromise({
                 try: async () => {
                     const bytes = new Uint8Array(await response.arrayBuffer());
-                    await writeFile(localPath, bytes);
+                    try {
+                        await writeFile(localPath, bytes);
+                    } catch (error) {
+                        // Nobody else knows about the part that was written.
+                        await rm(localPath, { force: true });
+                        throw error;
+                    }
                     return bytes.length;
                 },
                 catch: fail("download failed"),

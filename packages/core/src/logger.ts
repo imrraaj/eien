@@ -1,10 +1,9 @@
 /** Minimal structured (JSON-lines) logger for host-side code. */
 
-const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
-export type LogLevel = (typeof LOG_LEVELS)[number];
+type LogLevel = "debug" | "info" | "warn" | "error";
 
 // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- a log line takes any fields; they are only serialized
-export type LogContext = Record<string, unknown>;
+type LogContext = Record<string, unknown>;
 
 export interface Logger {
     debug(message: string, context?: LogContext): void;
@@ -14,7 +13,7 @@ export interface Logger {
     child(bindings: LogContext): Logger;
 }
 
-export interface LoggerOptions {
+interface LoggerOptions {
     level?: LogLevel;
     bindings?: LogContext;
     sink?: (line: string) => void;

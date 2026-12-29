@@ -1,10 +1,10 @@
 /* oxlint-disable typescript/await-thenable -- Bun types `rejects` matchers as void, but they return promises */
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../../packages/core/src/index.ts";
 import { loadExtensions } from "../../packages/extensions/src/index.ts";
+import { tempDir } from "../temp-dir.ts";
 import { SandboxRegistry } from "../../packages/sandbox/src/index.ts";
 
 const log = createLogger({ sink: () => undefined });
@@ -14,11 +14,7 @@ const load = async (...specifiers: Array<string>) => {
     return sandboxes;
 };
 
-let dir: string;
-beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), "eien-extensions-"));
-});
-afterAll(() => rm(dir, { recursive: true, force: true }));
+const dir = tempDir();
 
 test("an extension adds a sandbox driver, with a state directory of its own", async () => {
     const stateDir = join(dir, "state", "local");

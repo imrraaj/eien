@@ -16,9 +16,9 @@ export type DeliverFile = (
     conversationId: ConversationId,
     path: string,
     caption?: string,
+    signal?: AbortSignal,
 ) => Promise<Result<string, { message: string }>>;
 
-/** Workspace tools (bash, read, write, edit, send_file) and web tools. */
 export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, deliverFile: DeliverFile) {
     const web = createWebClient(webOptions);
 
@@ -39,7 +39,7 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
             const suffix = run.timedOut ? `\n(command timed out after ${seconds}s)` : "";
             // A non-zero exit is information for the model, not a tool failure in our sense.
             return toolResult(
-                `exit code: ${run.exitCode}\n${shorten(run.output.trim()) || "(no output)"}${suffix}`,
+                `exit code: ${run.exitCode}\n${shorten(run.output.trimEnd()) || "(no output)"}${suffix}`,
                 run.exitCode !== 0 || run.timedOut,
             );
         },
@@ -50,13 +50,24 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
         description:
             "Read a UTF-8 text file from the sandbox: `limit` lines (default 400, at most 2000) from line `offset`. Relative paths start at the workspace root.",
         parameters: obj({ path: str(), offset: opt(num()), limit: opt(num()) }),
-        execute: async (args) =>
+        execute: async (args, _api, context) =>
             fromResult(
-                (await readText(sandbox, args.path, { offset: args.offset, limit: args.limit })).map((file) =>
-                    file.endLine < file.startLine
-                        ? `${file.path} (${file.startLine === 1 ? "empty" : `no line ${file.startLine}`})`
-                        : `${file.path} (lines ${file.startLine}-${file.endLine})${file.truncated ? " [truncated]" : ""}\n${file.text}`,
-                ),
+                (
+                    await readText(sandbox, args.path, {
+                        offset: args.offset,
+                        limit: args.limit,
+                        signal: context.abortSignal,
+                    })
+                ).map((file) => {
+                    if (file.endLine !== undefined && file.endLine < file.startLine) {
+                        return `${file.path} (${file.startLine === 1 ? "empty" : `no line ${file.startLine}`})`;
+                    }
+                    const shown =
+                        file.endLine === undefined
+                            ? `from line ${file.startLine}`
+                            : `lines ${file.startLine}-${file.endLine}`;
+                    return `${file.path} (${shown})${file.truncated ? " [truncated]" : ""}\n${file.text}`;
+                }),
             ),
     });
 
@@ -72,9 +83,9 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
         name: "edit",
         description: "Replace exactly one occurrence of `old` with `new` in a sandbox file.",
         parameters: obj({ path: str(), old: str(), new: str() }),
-        execute: async (args) =>
+        execute: async (args, _api, context) =>
             fromResult(
-                (await editText(sandbox, args.path, args.old, args.new)).map(
+                (await editText(sandbox, args.path, args.old, args.new, context.abortSignal)).map(
                     (edited) => `replaced 1 occurrence at ${edited.path}:${edited.line}`,
                 ),
             ),
@@ -84,8 +95,15 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
         name: "send_file",
         description: "Send a file from the sandbox to the user in the current chat.",
         parameters: obj({ path: str(), caption: opt(str()) }),
-        execute: async (args, api) =>
-            fromResult(await deliverFile(api.conversationId, args.path, args.caption?.trim() || undefined)),
+        execute: async (args, api, context) =>
+            fromResult(
+                await deliverFile(
+                    api.conversationId,
+                    args.path,
+                    args.caption?.trim() || undefined,
+                    context.abortSignal,
+                ),
+            ),
     });
 
     const search = defineTool({
@@ -93,14 +111,15 @@ export function createWorkTools(sandbox: Sandbox, webOptions: WebOptions, delive
         description:
             "Search the web for current information (news, prices, releases, docs). Returns titles, URLs, and snippets; use web_fetch to read a result in full.",
         parameters: obj({ query: str(), numResults: opt(num()) }),
-        execute: async (args) => fromResult(await web.search(args.query, args.numResults)),
+        execute: async (args, _api, context) =>
+            fromResult(await web.search(args.query, args.numResults, context.abortSignal)),
     });
 
     const fetchPage = defineTool({
         name: "web_fetch",
         description: "Fetch one http(s) URL and return readable text.",
         parameters: obj({ url: str() }),
-        execute: async (args) => fromResult(await web.fetch(args.url)),
+        execute: async (args, _api, context) => fromResult(await web.fetch(args.url, context.abortSignal)),
     });
 
     return [bash, read, write, edit, sendFile, search, fetchPage];

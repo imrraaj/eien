@@ -10,9 +10,12 @@ import { fromResult, toolResult } from "./tool-result.ts";
 
 const MAX_DELAY_MS = 30 * 86_400_000;
 const MIN_REPEAT_MS = 10_000;
+const MAX_REPEAT_MS = 365 * 86_400_000;
+const HOUR_MS = 3_600_000;
 
 type ScheduleInput = { name: string; prompt: string; at: number; everyMs?: number; cron?: string };
-type ScheduleState = { phase: "wait"; at: number } | { phase: "deliver"; at: number };
+/** `asked`: when the newest prompt it put into the chat was due. */
+type ScheduleState = { phase: "wait"; at: number; asked?: number } | { phase: "deliver"; at: number; asked?: number };
 type ScheduleEntry = { taskId: TaskId; prompt: string; everyMs?: number; cron?: string; nextAt: number };
 
 /** Named schedules in a conversation, so they can be listed and cancelled. */
@@ -40,13 +43,7 @@ export function nextCron(pattern: string, after: number, timeZone?: string): num
 const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})$/;
 
 export function scheduleInfos(items: Readonly<Record<string, ScheduleEntry>>): Array<ScheduleInfo> {
-    return Object.entries(items).map(([name, item]) => ({
-        name,
-        prompt: item.prompt,
-        everyMs: item.everyMs,
-        cron: item.cron,
-        nextAt: item.nextAt,
-    }));
+    return Object.entries(items).map(([name, { taskId: _, ...item }]) => ({ name, ...item }));
 }
 
 /** The model's schedule request does not make sense: bad delay, missing prompt, taken name. */
@@ -62,7 +59,6 @@ export interface ScheduleRequest {
 }
 
 export interface SchedulePlan {
-    name: string;
     prompt: string;
     /** When it runs first. */
     at: number;
@@ -84,8 +80,18 @@ export function planSchedule(
 ): Result<SchedulePlan, ScheduleRejected> {
     const reject = (message: string) => Result.err(new ScheduleRejected({ message }));
     /** When a cron pattern or a local date matches next; undefined for one that is invalid or never does. */
-    const matches = (pattern: string) =>
-        Result.try(() => nextCron(pattern, now, timeZone)).match({ ok: (at) => at, err: () => undefined });
+    const matches = (pattern: string, after = now) =>
+        Result.try(() => nextCron(pattern, after, timeZone)).match({ ok: (at) => at, err: () => undefined });
+    /** The same, but also in the second pass of the hour that repeats when the clocks go back. */
+    const upcoming = (date: string) => {
+        const first = matches(date) ?? matches(date, now - HOUR_MS);
+        if (first === undefined || first > now) {
+            return first;
+        }
+        const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const again = first + HOUR_MS;
+        return again > now && localTime(again, zone) === localTime(first, zone) ? again : undefined;
+    };
     const { name, prompt } = request;
 
     if (!prompt?.trim()) {
@@ -108,7 +114,7 @@ export function planSchedule(
             ? reject(
                   `invalid cron "${cron}"; use 5 fields that match some day, e.g. "0 9 * * 1-5" for weekdays at 9:00`,
               )
-            : Result.ok({ name, prompt, at, cron });
+            : Result.ok({ prompt, at, cron });
     }
 
     const everyMs = request.every === undefined ? undefined : parseDelay(request.every);
@@ -118,13 +124,16 @@ export function planSchedule(
     if (everyMs !== undefined && everyMs < MIN_REPEAT_MS) {
         return reject("a repeating schedule must be at least 10s apart");
     }
+    if (everyMs !== undefined && everyMs > MAX_REPEAT_MS) {
+        return reject("a repeating schedule must be at most 365 days apart");
+    }
 
     if (request.at !== undefined) {
         const [, day, time] = LOCAL_TIME.exec(request.at.trim()) ?? [];
-        const at = day === undefined || time === undefined ? undefined : matches(`${day}T${time}:00`);
+        const at = day === undefined || time === undefined ? undefined : upcoming(`${day}T${time}:00`);
         return at === undefined
             ? reject(`"${request.at}" is not a time still to come; use "YYYY-MM-DD HH:MM" on the user's clock`)
-            : Result.ok({ name, prompt, at, everyMs });
+            : Result.ok({ prompt, at, everyMs });
     }
 
     const delayMs = parseDelay(request.delay ?? "");
@@ -134,7 +143,7 @@ export function planSchedule(
     if (delayMs > MAX_DELAY_MS) {
         return reject("delay is too long (max 30 days); use at for a later date");
     }
-    return Result.ok({ name, prompt, at: now + delayMs, everyMs });
+    return Result.ok({ prompt, at: now + delayMs, everyMs });
 }
 
 /** Cancel a schedule in the caller's commit. False when there is none by that name. */
@@ -163,27 +172,35 @@ export function createScheduler(timeZone?: string) {
         version: 1,
         initial: (input) => ({ phase: "wait", at: input.at }),
         phases: {
-            wait: (task, runtime, context) =>
-                runtime.sleepUntil(
-                    task.state.checkpoint.at,
-                    { phase: "deliver", at: task.state.checkpoint.at },
-                    context,
-                ),
+            wait: ({ state: { checkpoint } }, runtime, context) =>
+                runtime.sleepUntil(checkpoint.at, { ...checkpoint, phase: "deliver" }, context),
 
             deliver: async (task, runtime, context) => {
-                const due = task.state.checkpoint.at;
+                const { at: due, asked } = task.state.checkpoint;
+                const requestAt = (time: number) => `schedule:${runtime.taskId}:${time}`;
                 const { name, prompt, everyMs, cron } = task.input;
 
                 // A cancelled schedule's name may be reused; only the entry this task created counts.
                 const live = (await runtime.snapshot(Schedules, runtime.conversationId, context))?.items[name];
-                if (live?.taskId === runtime.taskId) {
+                let waiting = false;
+                await runtime.commit(async (tx) => {
+                    const previous =
+                        asked === undefined
+                            ? undefined
+                            : await tx.submissionByRequest(runtime.conversationId, requestAt(asked));
+                    waiting = previous?.status === "queued" || previous?.status === "placed";
+                    return undefined;
+                }, context);
+                // Firings of a schedule that comes round faster than it is answered must not pile up.
+                const fires = live?.taskId === runtime.taskId && !waiting;
+                if (fires) {
                     const main = await runtime.conversation(runtime.conversationId, context);
                     await main?.submit(
                         {
                             type: "input",
                             content: `${heading(name, runtime.now())}\n\n${prompt}`,
                             whenBusy: "followUp",
-                            requestId: `schedule:${runtime.taskId}:${due}`,
+                            requestId: requestAt(due),
                         },
                         context,
                     );
@@ -204,7 +221,11 @@ export function createScheduler(timeZone?: string) {
                         return { status: "terminal", outcome: { status: "completed", result: null } };
                     }
                     current.nextAt = next;
-                    return { status: "running", checkpoint: { phase: "wait", at: next } };
+                    const newest = fires ? due : asked;
+                    return {
+                        status: "running",
+                        checkpoint: { phase: "wait", at: next, ...(newest === undefined ? null : { asked: newest }) },
+                    };
                 }, context);
             },
         },
@@ -256,7 +277,7 @@ export function createScheduler(timeZone?: string) {
             await api.commit(async (tx) => {
                 const doc = await tx.doc(Schedules, api.conversationId);
                 // A concurrent add of the same name: refuse rather than orphan a sleeping task.
-                if (doc.items[name]) {
+                if (Object.hasOwn(doc.items, name)) {
                     throw new Error(`schedule "${name}" already exists`);
                 }
                 const taskId = await tx.createTask(

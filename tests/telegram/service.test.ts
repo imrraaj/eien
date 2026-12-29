@@ -79,6 +79,16 @@ function fakeTelegram() {
             const from = { id: 42, is_bot: false, first_name: "Ada" };
             updates.push({ update_id: updateId, message: { message_id: updateId, date: 0, chat, from, ...message } });
         },
+        /** A tap on a button of the bot's message 50. */
+        tap(data: string) {
+            updateId += 1;
+            const message = { message_id: 50, date: 0, chat: { id: 7, type: "private" } };
+            const from = { id: 42, is_bot: false, first_name: "Ada" };
+            updates.push({
+                update_id: updateId,
+                callback_query: { id: "q", chat_instance: "c", from, message, data },
+            });
+        },
         breakPolling: () => void (conflict = true),
         stop: () => server.stop(true),
     };
@@ -105,6 +115,8 @@ const drafts = (telegram: ReturnType<typeof fakeTelegram>) =>
 const replyingTo = (text: string) => ({
     reply_to_message: { message_id: 5, date: 0, chat: { id: 7 }, from: { id: 1, is_bot: true }, text },
 });
+
+const texts = (events: ReadonlyArray<InboundEvent>) => events.map((event) => event.kind === "message" && event.text);
 
 const photo = (id: string) => [{ file_id: id, file_unique_id: id, width: 1, height: 1, file_size: 5 }];
 
@@ -133,6 +145,14 @@ describe("telegram service", () => {
             () => telegram.stop(),
         );
         return { telegram, events, service };
+    }
+
+    /** A started service that has received one question. */
+    async function ask(text: string, options?: Partial<TelegramOptions>) {
+        const { telegram, events, service } = await start(options);
+        telegram.receive({ text });
+        await until(() => events.length === 1);
+        return { telegram, service, request: events[0]!.id };
     }
 
     test("keeps the line breaks and indentation of a message", async () => {
@@ -266,23 +286,20 @@ describe("telegram service", () => {
     });
 
     test("an answer whose edit is refused still arrives, in place of the placeholder", async () => {
-        const { telegram, events, service } = await start();
-        telegram.receive({ text: "question" });
-        await until(() => events.length === 1);
+        const { telegram, service, request } = await ask("question");
         const rejected = { error_code: 400, description: "Bad Request: can't parse rich message" };
         telegram.failures.editMessageText = [rejected];
         telegram.failures.sendRichMessage = [rejected];
-        const sent = await service.send("7", { kind: "text", text: "**answer**", request: events[0]!.id });
+        const sent = await service.send("7", { kind: "text", text: "**answer**", request });
         expect(sent.isOk()).toBe(true);
-        const calls = telegram.calls.filter((call) => /^(send|edit|delete)(Rich)?Message/.test(call.method));
-        expect(calls.map((call) => [call.method, shown(call)])).toEqual([
+        expect(visible(telegram)).toEqual([
             ["sendMessage", "Thinking…"],
             ["editMessageText", "answer"],
             ["deleteMessage", undefined],
             ["sendRichMessage", "answer"],
             ["sendMessage", "answer"],
         ]);
-        expect(calls.at(-1)?.body.reply_parameters).toMatchObject({ message_id: 1 });
+        expect(telegram.calls.at(-1)?.body.reply_parameters).toMatchObject({ message_id: 1 });
     });
 
     test("reads its own rich answers when they are replied to or forwarded back", async () => {
@@ -305,10 +322,7 @@ describe("telegram service", () => {
     });
 
     test("a scheduled answer leaves the placeholder of a waiting question alone", async () => {
-        const { telegram, events, service } = await start();
-        telegram.receive({ text: "my question" });
-        await until(() => events.length === 1);
-        const request = events[0]!.id;
+        const { telegram, service, request } = await ask("my question");
         await service.send("7", { kind: "status", status: "queued", request });
         await service.send("7", { kind: "text", text: "daily report" });
         await service.send("7", { kind: "text", text: "my answer", request });
@@ -321,25 +335,21 @@ describe("telegram service", () => {
     });
 
     test("a slow answer is a new message, so Telegram notifies", async () => {
-        const { telegram, events, service } = await start({ notifyAfterMs: 20 });
-        telegram.receive({ text: "long job" });
-        await until(() => events.length === 1);
+        const { telegram, service, request } = await ask("long job", { notifyAfterMs: 20 });
         await Bun.sleep(25);
-        await service.send("7", { kind: "text", text: "done", request: events[0]!.id });
-        const calls = telegram.calls.filter((call) => /^(send|edit|delete)(Rich)?Message/.test(call.method));
-        expect(calls.map((call) => [call.method, shown(call)])).toEqual([
+        await service.send("7", { kind: "text", text: "done", request });
+        expect(visible(telegram)).toEqual([
             ["sendMessage", "Thinking…"],
             ["sendRichMessage", "done"],
             ["deleteMessage", undefined],
         ]);
-        expect(calls[1]?.body.reply_parameters).toMatchObject({ message_id: 1 });
+        expect(telegram.calls.find((call) => call.method === "sendRichMessage")?.body.reply_parameters).toMatchObject({
+            message_id: 1,
+        });
     });
 
     test("shows an answer while it is written, then sends it as a message", async () => {
-        const { telegram, events, service } = await start({ draftIntervalMs: 20 });
-        telegram.receive({ text: "question" });
-        await until(() => events.length === 1);
-        const request = events[0]!.id;
+        const { telegram, service, request } = await ask("question", { draftIntervalMs: 20 });
         await service.send("7", { kind: "partial", text: "**one**", request });
         await until(() => drafts(telegram).length === 1);
         // Only the newest text is worth sending once the interval is over.
@@ -363,11 +373,8 @@ describe("telegram service", () => {
     });
 
     test("keeps the placeholder when Telegram refuses drafts", async () => {
-        const { telegram, events, service } = await start({ draftIntervalMs: 1 });
+        const { telegram, service, request } = await ask("question", { draftIntervalMs: 1 });
         telegram.failures.sendRichMessageDraft = [{ error_code: 400, description: "Bad Request: no drafts here" }];
-        telegram.receive({ text: "question" });
-        await until(() => events.length === 1);
-        const request = events[0]!.id;
         await service.send("7", { kind: "partial", text: "one", request });
         await until(() => drafts(telegram).length === 1);
         await Bun.sleep(20);
@@ -429,5 +436,195 @@ describe("telegram service", () => {
             "photo-three.jpg",
         ]);
         expect(telegram.calls.filter((call) => call.method === "getFile")).toHaveLength(3);
+    });
+
+    test("ignores everyone who is not on the list", async () => {
+        const { telegram, events } = await start();
+        telegram.receive({ text: "let me in", from: { id: 666, is_bot: false, first_name: "Mallory" } });
+        telegram.receive({ text: "/reset", from: { id: 666, is_bot: false, first_name: "Mallory" } });
+        telegram.receive({ text: "hello" });
+        await until(() => events.length > 0);
+        expect(texts(events)).toEqual(["hello"]);
+        expect(visible(telegram)).toEqual([["sendMessage", "Thinking…"]]);
+    });
+
+    test("says who sent a group message", async () => {
+        const { telegram, events } = await start();
+        telegram.receive({ text: "eien hello" }, { id: -5, type: "supergroup", title: "g" });
+        telegram.receive({ text: "hello" });
+        await until(() => events.length === 2);
+        expect(events.map((event) => event.kind === "message" && event.author)).toEqual([
+            { id: "42", name: "Ada" },
+            undefined,
+        ]);
+    });
+
+    test("does not take a forum topic for a reply to the message that opened it", async () => {
+        const { telegram, events } = await start();
+        const chat = { id: -5, type: "supergroup", title: "g", is_forum: true };
+        const topic = {
+            is_topic_message: true,
+            message_thread_id: 3,
+            // Opened by the bot, so a reply to this would count as addressed to it.
+            reply_to_message: { message_id: 3, date: 0, chat, from: { id: 1, is_bot: true }, forum_topic_created: {} },
+        };
+        const [first, rest] = [`eien ${"a".repeat(4000)}`, "b".repeat(20)];
+        telegram.receive({ text: "nothing for the bot", ...topic }, chat);
+        telegram.receive({ text: first, ...topic }, chat);
+        telegram.receive({ text: rest, ...topic }, chat);
+        await until(() => events.length > 0);
+        expect(texts(events)).toEqual([`${"a".repeat(4000)}\n${rest}`]);
+    });
+
+    test("names the thread of a link only in a forum topic", async () => {
+        const { telegram, events } = await start();
+        const chat = { id: -5, type: "supergroup", title: "g" };
+        const text = "eien https://t.me/chan/5";
+        telegram.receive({ text, message_thread_id: 3 }, chat);
+        telegram.receive({ text, message_thread_id: 3, is_topic_message: true }, chat);
+        await until(() => events.length === 2);
+        const forwards = telegram.calls.filter((call) => call.method === "forwardMessage");
+        expect(forwards.map((call) => call.body.message_thread_id)).toEqual([undefined, 3]);
+    });
+
+    test("a message sent after an album does not overtake it", async () => {
+        const { telegram, events } = await start();
+        telegram.receive({ media_group_id: "m", photo: photo("one") });
+        telegram.receive({ media_group_id: "m", photo: photo("two") });
+        telegram.receive({ text: "what is in these?" });
+        await until(() => events.length === 2);
+        const files = events.flatMap((event) => (event.kind === "message" ? [event.attachments] : []));
+        cleanups.push(async () => void (await Promise.all(files.flat().map((file) => rm(file.localPath)))));
+        expect(files.map((each) => each.length)).toEqual([2, 0]);
+        expect(texts(events)).toEqual(["", "what is in these?"]);
+    });
+
+    test("waits for the rest of a long text while another chat is slow", async () => {
+        const events: Array<InboundEvent> = [];
+        const telegram = fakeTelegram();
+        const service = createTelegramService({
+            token: "1:x",
+            allowedUsers: new Set(["42"]),
+            apiRoot: telegram.root,
+            log: createLogger({ sink: () => undefined }),
+        });
+        cleanups.push(
+            () => service.stop(),
+            () => telegram.stop(),
+        );
+        telegram.receive({ text: "a".repeat(4096) });
+        telegram.receive({ text: "slow" }, { id: 8, type: "private" });
+        telegram.receive({ text: "end" });
+        await service.start(async (event) => {
+            events.push(event);
+            if (event.kind === "message" && event.text === "slow") {
+                await Bun.sleep(1300);
+            }
+        });
+        await until(() => events.length === 2);
+        expect(texts(events)).toEqual(["slow", `${"a".repeat(4096)}\nend`]);
+    });
+
+    test("takes in what is still waiting when it stops, and leaves no placeholder behind", async () => {
+        const { telegram, events, service } = await start();
+        telegram.receive({ text: "a".repeat(4096) });
+        telegram.receive({ media_group_id: "m", photo: photo("one") }, { id: 8, type: "private" });
+        telegram.receive({ text: "question" }, { id: 9, type: "private" });
+        await until(() => events.length === 1);
+        await service.stop();
+        expect(events).toHaveLength(3);
+        const files = events.flatMap((event) => (event.kind === "message" ? event.attachments : []));
+        await Promise.all(files.map((file) => rm(file.localPath)));
+        const count = (method: string) => telegram.calls.filter((call) => call.method === method).length;
+        expect([count("sendMessage"), count("deleteMessage")]).toEqual([3, 3]);
+    });
+
+    test("reports a failure without holding up the next message", async () => {
+        const telegram = fakeTelegram();
+        const events: Array<InboundEvent> = [];
+        const service = createTelegramService({
+            token: "1:x",
+            allowedUsers: new Set(["42"]),
+            apiRoot: telegram.root,
+            retryDelayMs: 1500,
+            log: createLogger({ sink: () => undefined }),
+        });
+        cleanups.push(
+            () => service.stop(),
+            () => telegram.stop(),
+        );
+        telegram.failures.editMessageText = [{ error_code: 500, description: "Internal" }];
+        await service.start(async (event) => {
+            events.push(event);
+            if (events.length === 1) {
+                throw new Error("disk full");
+            }
+        });
+        const startedAt = Date.now();
+        telegram.receive({ text: "one" });
+        telegram.receive({ text: "two" }, { id: 8, type: "private" });
+        await until(() => events.length === 2);
+        expect(Date.now() - startedAt).toBeLessThan(1000);
+        const reported = () => telegram.calls.filter((call) => shown(call) === "Something broke: disk full");
+        await until(() => reported().length === 2);
+    });
+
+    test("removes the placeholder of a run that has no answer", async () => {
+        for (const end of [
+            { kind: "text", text: "NO_REPLY" },
+            { kind: "status", status: "stopped" },
+            { kind: "status", status: "idle" },
+        ] as const) {
+            const { telegram, service, request } = await ask("ok thanks");
+            await service.send("7", { kind: "status", status: "working", request });
+            await until(() => telegram.calls.some((call) => call.method === "sendChatAction"));
+            await service.send("7", { ...end, request });
+            expect(visible(telegram)).toEqual([
+                ["sendMessage", "Thinking…"],
+                ["deleteMessage", undefined],
+            ]);
+        }
+    });
+
+    test("says so when a slow answer cannot be sent", async () => {
+        const { telegram, service, request } = await ask("long job", { notifyAfterMs: 0 });
+        telegram.failures.sendRichMessage = [{ error_code: 403, description: "Forbidden" }];
+        expect((await service.send("7", { kind: "text", text: "done", request })).isErr()).toBe(true);
+        expect(visible(telegram).at(-1)).toEqual([
+            "editMessageText",
+            "The answer is ready, but I could not send it here.",
+        ]);
+    });
+
+    test("refuses a file that is too large or cannot be read, without trying", async () => {
+        const { telegram, service } = await start({ retryDelayMs: 60_000 });
+        const file = { kind: "file", name: "a.txt", localPath: import.meta.path } as const;
+        const large = await service.send("7", { ...file, size: 51 * 1024 * 1024 });
+        expect(large.isErr() && large.error.reason).toBe("too_large");
+        const missing = await service.send("7", { ...file, localPath: `${import.meta.path}.gone`, size: 1 });
+        expect(missing.isErr() && missing.error.message).toContain("ENOENT");
+        expect(telegram.calls.filter((call) => call.method.startsWith("send"))).toEqual([]);
+    });
+
+    test("offers choices as buttons that work once", async () => {
+        const { telegram, events, service } = await start();
+        const label = "x".repeat(61);
+        await service.send("7", { kind: "choices", text: "Pick", choices: [{ label, data: "one" }] });
+        expect(telegram.calls.at(-1)?.body.reply_markup).toEqual({
+            inline_keyboard: [[{ text: `${"x".repeat(59)}…`, callback_data: "one" }]],
+        });
+        telegram.tap("one");
+        await until(() => telegram.calls.some((call) => call.method === "editMessageReplyMarkup"));
+        expect(events).toMatchObject([{ kind: "callback", from: { chat: "7" }, data: "one" }]);
+        const cleared = telegram.calls.find((call) => call.method === "editMessageReplyMarkup");
+        expect(cleared?.body).toEqual({ chat_id: 7, message_id: 50 });
+    });
+
+    test("tries a draft again as soon as Telegram allows", async () => {
+        const { telegram, service } = await start({ draftIntervalMs: 1 });
+        const flood = { error_code: 429, description: "Too Many Requests", parameters: { retry_after: 0 } };
+        telegram.failures.sendRichMessageDraft = [flood];
+        await service.send("7", { kind: "partial", text: "one" });
+        await until(() => drafts(telegram).length === 2);
     });
 });

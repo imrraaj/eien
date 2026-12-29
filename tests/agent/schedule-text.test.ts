@@ -21,6 +21,7 @@ describe("parseDelay", () => {
     test("rejects junk and zero", () => {
         expect(parseDelay("soon")).toBeUndefined();
         expect(parseDelay("0m")).toBeUndefined();
+        expect(parseDelay("0.0001s")).toBeUndefined();
         expect(parseDelay("-2m")).toBeUndefined();
         expect(parseDelay("2m soon")).toBeUndefined();
         expect(parseDelay("1h30")).toBeUndefined();

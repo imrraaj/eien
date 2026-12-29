@@ -41,17 +41,11 @@ test("failing to run a command at all rejects", async () => {
 
 test("thrown copy errors and slow copies become results", async () => {
     const failed = await wrap({ copyIn: () => Promise.reject(new Error("quota")) }).copyIn("/tmp/a", "a");
-    if (failed.isOk()) {
-        throw new Error("expected failure");
-    }
-    expect(failed.error).toMatchObject({ _tag: "CommandFailed", message: "quota" });
+    expect(failed.isErr() && failed.error).toMatchObject({ _tag: "CommandFailed", message: "quota" });
 
     const slow = wrap({ copyIn: (_local, _remote, { signal }) => untilAborted(signal) });
     const late = await slow.copyIn("/tmp/a", "a", { timeoutMs: 20 });
-    if (late.isOk()) {
-        throw new Error("expected failure");
-    }
-    expect(late.error.message).toContain("timed out");
+    expect(late.isErr() && late.error.message).toContain("timed out");
 });
 
 test("a relative workspace root is refused", () => {

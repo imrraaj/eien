@@ -33,11 +33,9 @@ export function authorFromChat(chat: TelegramChat): Author {
 
 /** The sender of a message: a user, or the chat when it was sent on the chat's behalf. */
 export function senderOf(message: { from?: TelegramUser; sender_chat?: TelegramChat }): Author | undefined {
-    if (message.from) {
-        return authorFrom(message.from);
-    }
+    // Telegram fills in a stand-in user next to a chat, so the chat comes first.
     if (message.sender_chat) {
         return authorFromChat(message.sender_chat);
     }
-    return undefined;
+    return message.from && authorFrom(message.from);
 }

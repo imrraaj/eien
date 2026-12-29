@@ -11,8 +11,6 @@ export interface QuotedMessage {
      */
     kind: "reply" | "link" | "forward" | "own";
     author?: Author;
-    /** Chat, channel or group title when the sender has no user profile. */
-    source?: string;
     /** The t.me URL for a link quote. */
     link?: string;
     text: string;
@@ -48,7 +46,7 @@ function who(quote: QuotedMessage): string {
         const id = quote.author.id ? `, user id: ${clean(quote.author.id)}` : "";
         return `${name}${handle}${id}`;
     }
-    return quote.source ? clean(quote.source) : "an unknown sender";
+    return "an unknown sender";
 }
 
 function clipped(text: string): string {

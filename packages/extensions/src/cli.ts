@@ -1,11 +1,12 @@
 import { OutputCapture, commandFailed } from "@eien/sandbox";
-import type { CommandFailed, CopyOptions, ExecOptions, ExecResult } from "@eien/sandbox";
-import { Result } from "better-result";
+import type { CopyOptions, ExecOptions, ExecResult } from "@eien/sandbox";
 import { spawn } from "node:child_process";
 
 /** Helpers for connectors that drive a command-line tool instead of an SDK. */
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
+/** How long output may still arrive after the command was killed. */
+const PIPE_GRACE_MS = 1000;
 
 /**
  * Spawn a command, capture stdout/stderr, and report the exit
@@ -17,81 +18,37 @@ export function runProcess(bin: string, args: Array<string>, options: ExecOption
 
         const output = new OutputCapture();
         let timedOut = false;
-        let settled = false;
 
         const capture = (chunk: Buffer) => output.push(chunk);
         child.stdout.on("data", capture);
         child.stderr.on("data", capture);
 
+        const kill = () => {
+            child.kill("SIGKILL");
+            // A process it left behind may hold the pipes open; do not wait for that one.
+            setTimeout(() => {
+                child.stdout.destroy();
+                child.stderr.destroy();
+            }, PIPE_GRACE_MS).unref();
+        };
         const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
         const timer = setTimeout(() => {
             timedOut = true;
-            child.kill("SIGKILL");
+            kill();
         }, timeoutMs);
 
-        const onAbort = () => child.kill("SIGKILL");
+        const onAbort = () => kill();
         options.signal?.addEventListener("abort", onAbort, { once: true });
-
-        const finish = (exitCode: number) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            clearTimeout(timer);
-            options.signal?.removeEventListener("abort", onAbort);
-
-            resolve({ ...output.finish(), exitCode, timedOut });
-        };
-
-        child.on("error", (error) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            clearTimeout(timer);
-            options.signal?.removeEventListener("abort", onAbort);
-            reject(error);
-        });
-
-        child.on("close", (code) => finish(code ?? 1));
-
-        // A command that exits before reading its input breaks the pipe; its exit code tells the story.
-        child.stdin.on("error", () => undefined);
-        if (options.stdin !== undefined) {
-            child.stdin.end(options.stdin);
-        } else {
-            child.stdin.end();
+        if (options.signal?.aborted) {
+            onAbort();
         }
-    });
-}
-
-/**
- * Run a copy command. A non-zero exit is `CommandFailed` carrying stderr; failing
- * to start the binary at all is a broken install and rejects.
- */
-export function runCopy(
-    bin: string,
-    args: Array<string>,
-    options: CopyOptions = {},
-): Promise<Result<void, CommandFailed>> {
-    return new Promise((resolve, reject) => {
-        const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
-
-        let stderr = "";
-        child.stderr.on("data", (chunk: Buffer) => {
-            stderr += chunk.toString("utf8");
-        });
-
-        const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-        const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-        const onAbort = () => child.kill("SIGKILL");
-        options.signal?.addEventListener("abort", onAbort, { once: true });
 
         const cleanup = () => {
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
         };
 
+        // Settling twice is harmless: only the first counts.
         child.on("error", (error) => {
             cleanup();
             reject(error);
@@ -99,15 +56,22 @@ export function runCopy(
 
         child.on("close", (code) => {
             cleanup();
-            resolve(code === 0 ? Result.ok(undefined) : Result.err(commandFailed(code ?? 1, stderr, `${bin} failed`)));
+            resolve({ ...output.finish(), exitCode: code ?? 1, timedOut });
         });
+
+        // A command that exits before reading its input breaks the pipe; its exit code tells the story.
+        child.stdin.on("error", () => undefined);
+        child.stdin.end(options.stdin);
     });
 }
 
-/** `runCopy` for backends, which throw their failures. */
+/** Run a copy command for a backend. Failures are thrown, as `CommandFailed` when the command did run. */
 export async function copyOrThrow(bin: string, args: Array<string>, options?: CopyOptions): Promise<void> {
-    const copied = await runCopy(bin, args, options);
-    if (copied.isErr()) {
-        throw copied.error;
+    const run = await runProcess(bin, args, options);
+    if (run.timedOut) {
+        throw commandFailed(124, "", "copy timed out");
+    }
+    if (run.exitCode !== 0) {
+        throw commandFailed(run.exitCode, run.output, `${bin} failed`);
     }
 }

@@ -4,24 +4,30 @@ Environment variables, models, persona, and the sandbox.
 
 ## Setup details
 
-`bun run bot:docker` loads `.env` then `.env.docker`; `bun run bot:sbx` loads
-`.env` then `.env.sbx`. `bot:docker:dev` and `bot:sbx:dev` are the watch
+`bun run bot:docker` and `bun run bot:sbx` load the env files
+[listed below](#environment). `bot:docker:dev` and `bot:sbx:dev` are the watch
 variants. `bun run bot` loads only `.env`.
 
 `bootstrap.sh` reads `.env.docker`. It needs a running daemon and a user that can talk to it (the
 `docker` group). Add `INSTALL_BROWSER=0` to skip Chrome (about 1 GB). For a VPS,
 `./deploy/setup.sh` does this and installs a systemd service.
 
-Required in `.env`:
+A minimal `.env`:
 
 ```dotenv
 LLM_BASE_URL=https://openrouter.ai/api/v1
 LLM_API_KEY=...
-MODEL_MAIN=...                        # or LLM_MODEL
+# or LLM_MODEL
+MODEL_MAIN=...
 
 TELEGRAM_BOT_TOKEN=...
-ALLOWED_TELEGRAM_USER_IDS=123456789   # comma-separated numeric IDs
+# comma-separated numeric IDs
+ALLOWED_TELEGRAM_USER_IDS=123456789
 ```
+
+Keep comments on lines of their own: systemd takes one after a value as part of
+it. The `LLM_*` lines are not needed with a `models.json`, and `LLM_BASE_URL`
+defaults to OpenRouter.
 
 Any OpenAI-compatible endpoint works. OpenRouter attribution headers are only
 added for openrouter.ai. The bot uses long polling, so no inbound ports are
@@ -29,8 +35,9 @@ needed.
 
 To use several providers (and switch with `/setmodel`), create
 `state/models.json` next to `eien.sqlite`; `models.example.json` shows the
-format. Each provider needs `baseUrl` and either `apiKey` or `apiKeyEnv` (an env
-var name). The selected model is `provider/model-id` and persists in
+format. Each provider needs a `baseUrl`, and `apiKey` or `apiKeyEnv` (an env var
+name) unless its server takes requests without a key. `headers` are sent with
+every request; for openrouter.ai they replace the attribution headers. The selected model is `provider/model-id` and persists in
 `state/model.json`. Without `models.json` the single `LLM_*` endpoint above is
 used.
 
@@ -59,7 +66,8 @@ Three files, all gitignored:
 - `.env.sbx` is loaded after `.env` by `bun run bot:sbx` and `extensions/sbx/bootstrap.sh`.
 
 Tracked examples are `.env.example` and the `.env.example` in each folder of
-`extensions/`. Shell environment variables win over all three files.
+`extensions/`. Shell environment variables win over all three files, also in the
+setup scripts.
 
 | Variable                     | Default                | Purpose                                               |
 | ---------------------------- | ---------------------- | ----------------------------------------------------- |
@@ -77,6 +85,11 @@ Tracked examples are `.env.example` and the `.env.example` in each folder of
 | `EXA_MCP_URL`, `EXA_API_KEY` | Exa hosted MCP, unset  | web tools; the key only raises limits                 |
 | `TIMEZONE`                   | the host's             | your IANA time zone, for reminders and dates          |
 | `LOG_LEVEL`                  | `info`                 | `debug`, `info`, `warn`, `error`                      |
+
+The network and image apply when the container is created. For an existing one,
+run `bootstrap.sh` with `RECREATE=1`, which destroys its `/work`; until then the
+gateway warns about the difference. The image and setup scripts prepare only
+`/work`: another `SBX_WORKDIR` must exist in the sandbox and belong to its user.
 
 ## Persona
 

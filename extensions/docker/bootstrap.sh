@@ -11,15 +11,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# Backend settings live in .env.docker so the shell and the bot agree.
+# Backend settings live in .env.docker so the shell and the bot agree. As for the bot, a
+# variable the shell already has wins over the file.
 if [[ -f .env.docker ]]; then
+  shell_env="$(export -p)"
   set -a
   . ./.env.docker
   set +a
+  eval "$shell_env"
 fi
 
 IMAGE="${SANDBOX_DOCKER_IMAGE:-eien/sandbox:local}"
 CONTAINER="${SBX_NAME:-agent-1}"
+NETWORK="${SANDBOX_DOCKER_NETWORK:-bridge}"
 INSTALL_BROWSER="${INSTALL_BROWSER:-1}"
 
 command -v docker >/dev/null 2>&1 || {
@@ -40,8 +44,17 @@ if [[ "${RECREATE:-0}" == "1" ]]; then
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 fi
 
-if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+if existing="$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.Config.Image}}' "$CONTAINER" 2>/dev/null)"; then
   echo "==> reusing container $CONTAINER"
+  read -r old_network old_image <<<"$existing"
+  # An unnamed network is called "default"; what matters is whether there is one.
+  if [[ "$old_network" == none && "$NETWORK" != none || "$old_network" != none && "$NETWORK" == none ]]; then
+    echo "warning: it has network '$old_network', not '$NETWORK'. RECREATE=1 applies that, and destroys /work." >&2
+  fi
+  if [[ "$old_image" != "$IMAGE" ]]; then
+    echo "warning: it runs image '$old_image', not '$IMAGE'. RECREATE=1 applies that, and destroys /work." >&2
+  fi
+  docker start "$CONTAINER" >/dev/null
 else
   echo "==> creating container $CONTAINER"
   docker run -d \
@@ -50,7 +63,7 @@ else
     --cap-drop ALL \
     --security-opt no-new-privileges \
     --shm-size 1g \
-    --network "${SANDBOX_DOCKER_NETWORK:-bridge}" \
+    --network "$NETWORK" \
     -w /work \
     "$IMAGE" \
     sleep infinity >/dev/null
@@ -62,11 +75,11 @@ docker exec "$CONTAINER" bash -lc 'id; pwd; command -v agent-browser || true'
 cat <<EOF
 
 Sandbox ready.
-Add these to .env.docker (or let deploy/setup.sh write them for you):
+.env.docker should have:
 
   SANDBOX_DRIVER=docker
   SANDBOX_DOCKER_IMAGE=$IMAGE
-  SANDBOX_DOCKER_NETWORK=${SANDBOX_DOCKER_NETWORK:-bridge}
+  SANDBOX_DOCKER_NETWORK=$NETWORK
   SBX_NAME=$CONTAINER
   SBX_WORKDIR=/work
 

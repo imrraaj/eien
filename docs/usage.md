@@ -17,7 +17,7 @@ shares the sandbox, `/work`, model selection, and limits.
 **Groups.** The bot answers when named (`eien` or `eienbot` anywhere in the
 message), mentioned (`@yourbot ...`), replied to, and for commands. Names are
 matched as whole words, case-insensitively, and only the addressing occurrence
-is stripped. Each group message sent to the model is prefixed with the sender's
+is stripped; a name inside a path, link, or address does not count. Each group message sent to the model is prefixed with the sender's
 display name, `@username`, and numeric user id; the id is authoritative because
 display names are user-controlled. Telegram's privacy mode already delivers
 mentions and replies to its own messages; disable it in BotFather (`/setprivacy`) if the bot should
@@ -31,7 +31,8 @@ message to read it (so it needs access to that chat), removes the copy, and
 uses the content and its attachments as the input. At most three links are read
 per message and long quotes are clipped. In a group, the forwarded copy is
 briefly visible to other members, so do not link private messages there.
-`t.me/c/...` links work only for chats the bot is in.
+`t.me/c/...` links work only for chats the bot is in, and links to a comment
+(`?comment=`) cannot be read.
 
 **Not every reply is a request.** Punctuation-only or emoji-only messages (such
 as a `.` used to quote the bot) never reach the agent. In groups the agent is
@@ -54,6 +55,9 @@ to 32,000 characters.
 **Stopping.** `/stop` ends the current run, the command it is running, busy
 subagents, and anything queued. Schedules are kept.
 
+**Resetting.** `/reset` clears the context of the chat. During a run it takes
+effect at the next step, which may end the run without an answer.
+
 **Forwards.** A forwarded message reaches the agent marked with its author, as
 material rather than instructions.
 
@@ -69,14 +73,15 @@ gets a "still on it" message. Single bash commands may run up to 15 minutes.
 **Durability.** Conversations, the chat map, and a per-chat delivery marker live
 in `state/eien.sqlite`. A run interrupted by a restart resumes from its last
 committed step, and answers are delivered exactly where the last process left
-off. An answer is repeated only if the process dies between sending and
-recording it, and lost only if the service refuses it (the failure is logged).
+off. An answer that could not be sent, because Telegram was out of reach, is
+sent after the next restart. It can arrive twice if the process dies between
+sending and recording it, or if Telegram's confirmation is lost.
 
 **Files.** Photos, videos, audio, voice notes, and documents are saved to
 `/work/uploads` and referenced in the prompt. `send_file` sends a workspace file
 back. The image has `ffmpeg`, ImageMagick, `pandoc`, poppler, `python3`, `git`,
-`curl`, `jq`, and `ripgrep`. Install Python packages with `pip install --user`
-and Node CLIs with `npm install -g` (it writes to `~/.npm-global`); the sandbox
+`curl`, `jq`, and `ripgrep`. Install Python packages with
+`pip install --user --break-system-packages` and Node CLIs with `npm install -g` (it writes to `~/.npm-global`); the sandbox
 runs as an unprivileged user, so `apt-get` is not available.
 
 ## Tools
@@ -139,14 +144,15 @@ purchases, payments, or sending messages.
 
 A durable reporter posts each worker answer back to the main conversation, and
 the main agent relays it. Workers survive restarts, have their own step budget,
-and cannot spawn workers of their own.
+and cannot spawn workers of their own or set schedules.
 
 ### Schedules
 
 `schedule({ name, prompt, delay: "2m" })` stores a task that sleeps, then submits
 `prompt` back into the chat. `every: "15m"` repeats it; repeats missed while the
-process was down are skipped, not replayed. Delays look like `30s`, `2m`,
-`1h 30m` or `2d`, at most 30 days; repeats are at least 10 seconds apart.
+process was down, or while the chat had not got to the last one, are skipped, not
+replayed. Delays look like `30s`, `2m`,
+`1h 30m` or `2d`, at most 30 days; repeats are between 10 seconds and 365 days apart.
 
 Instead of `delay`, `at: "2026-12-25 17:00"` names a date and time, and
 `cron: "0 9 * * 1-5"` a repeating one (here weekdays at 9:00). Both are read in

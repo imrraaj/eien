@@ -11,12 +11,6 @@ describe("messageLinks", () => {
         ]);
     });
 
-    test("parses a private chat link", () => {
-        expect(messageLinks("https://t.me/c/2325165654/3067")).toEqual([
-            { raw: "https://t.me/c/2325165654/3067", chat: "-1002325165654", messageId: 3067 },
-        ]);
-    });
-
     test("uses the last segment of a forum topic link", () => {
         expect(messageLinks("https://t.me/groupchat/12/3067")).toEqual([
             { raw: "https://t.me/groupchat/12/3067", chat: "@groupchat", messageId: 3067 },
@@ -36,9 +30,20 @@ describe("messageLinks", () => {
     });
 
     test("ignores chat links without a message id", () => {
-        expect(messageLinks("https://t.me/y22_trades and https://t.me/c/123/456")).toEqual([
-            { raw: "https://t.me/c/123/456", chat: "-100123", messageId: 456 },
+        expect(messageLinks("https://t.me/y22_trades and https://t.me/c/2325165654/456")).toEqual([
+            { raw: "https://t.me/c/2325165654/456", chat: "-1002325165654", messageId: 456 },
         ]);
+    });
+
+    test("ignores links that are not to a message", () => {
+        for (const link of ["c/123", "addlist/1AbCdEf", "joinchat/5xYz", "chan/5/x"]) {
+            expect(messageLinks(`https://t.me/${link}`)).toEqual([]);
+        }
+    });
+
+    test("leaves the punctuation after a link in the text", () => {
+        const links = messageLinks("(see https://t.me/chan/5?single), then https://t.me/chan/6.");
+        expect(links.map(({ raw }) => raw)).toEqual(["https://t.me/chan/5?single", "https://t.me/chan/6"]);
     });
 });
 
@@ -74,12 +79,9 @@ describe("readLinkedMessage", () => {
                 message_id: 5,
             },
         });
-        const read = await readLinkedMessage(api, link, "42", "token", undefined);
-        if (read.isErr()) {
-            throw read.error;
-        }
-        expect(read.value.text).toBe("the post");
-        expect(read.value.author).toEqual({ id: "-100", name: "Chan", username: "chan" });
+        const read = (await readLinkedMessage(api, link, "42", "token", undefined)).unwrap();
+        expect(read.text).toBe("the post");
+        expect(read.author).toEqual({ id: "-100", name: "Chan", username: "chan" });
         expect(calls).toEqual(["forward 42 @chan 5", "delete 42 77"]);
     });
 
@@ -94,9 +96,14 @@ describe("readLinkedMessage", () => {
             ),
         );
         const read = await readLinkedMessage(api, link, "42", "token", undefined);
-        if (read.isOk()) {
-            throw new Error("expected a refusal");
-        }
-        expect(read.error.message).toContain("not found");
+        expect(read.isErr() && read.error.message).toBe("could not forward it here: not found");
+    });
+
+    test("does not pass off a post as the comment a link points at", async () => {
+        const { api, calls } = apiFor({ message_id: 77, text: "the post" });
+        const [comment] = messageLinks("https://t.me/chan/5?comment=77");
+        const read = await readLinkedMessage(api, comment!, "42", "token", undefined);
+        expect(read.isErr() && read.error.message).toContain("comment");
+        expect(calls).toEqual([]);
     });
 });
